@@ -1,0 +1,10 @@
+{
+  "name": "v3 PrimeFlow- Sales Orders \u0026 Intake Engine",
+  "description": "Commercial Sales Order intake, automated email capturing for pinoygym@gmail.com, line-item parsing, client records management, and Philippine bank check clearing.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
