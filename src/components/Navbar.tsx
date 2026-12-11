@@ -30,7 +30,9 @@ import {
   ScanLine,
   ScanBarcode,
   Boxes,
-  BookOpen
+  BookOpen,
+  Briefcase,
+  Wallet
 } from 'lucide-react';
 import { BranchId, BRANCHES, UserRole, USER_ROLES } from '../types/branchesAndRoles';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -39,6 +41,7 @@ export type AppNavTab =
   | 'sales_orders' 
   | 'doc_parser'
   | 'customers' 
+  | 'agent_portal'
   | 'checks' 
   | 'inventory'
   | 'accounting'
@@ -56,12 +59,15 @@ interface NavbarProps {
   onOpenManualSalesOrder: () => void;
   onOpenBatchImport?: () => void;
   onOpenBarcodeScanner?: () => void;
+  onOpenRecordCollection?: () => void;
   customerCount: number;
   undepositedCheckCount: number;
   salesOrderCount: number;
   inventoryAlertCount?: number;
   openApBillCount?: number;
   pendingSettlementCount?: number;
+  pendingRemittanceCount?: number;
+  pendingAccessRequestCount?: number;
   queuedBotJobsCount?: number;
   selectedBranch: BranchId;
   onSelectBranch: (branch: BranchId) => void;
@@ -88,12 +94,15 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenManualSalesOrder,
   onOpenBatchImport,
   onOpenBarcodeScanner,
+  onOpenRecordCollection,
   customerCount,
   undepositedCheckCount,
   salesOrderCount,
   inventoryAlertCount = 0,
   openApBillCount = 0,
   pendingSettlementCount = 0,
+  pendingRemittanceCount = 0,
+  pendingAccessRequestCount = 0,
   queuedBotJobsCount = 0,
   selectedBranch,
   onSelectBranch,
@@ -198,10 +207,15 @@ export const Navbar: React.FC<NavbarProps> = ({
               type="button"
               onClick={onOpenTeamAccess}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-[11px] transition-colors cursor-pointer"
-              title="Manage authorized staff members in Firestore"
+              title="Manage authorized staff members, pending registrations, and role permissions"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>Team Access</span>
+              {pendingAccessRequestCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px] tabular-nums">
+                  {pendingAccessRequestCount}
+                </span>
+              )}
             </button>
           )}
 
@@ -392,6 +406,23 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           <button
+            onClick={() => setActiveTab('agent_portal')}
+            className={`whitespace-nowrap shrink-0 transition-colors py-1 flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'agent_portal'
+                ? 'text-blue-600 font-semibold border-b-2 border-blue-600'
+                : 'hover:text-slate-900'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5" />
+            <span>Agents</span>
+            {pendingRemittanceCount > 0 && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 tabular-nums">
+                {pendingRemittanceCount}
+              </span>
+            )}
+          </button>
+
+          <button
             onClick={() => setActiveTab('checks')}
             className={`whitespace-nowrap shrink-0 transition-colors py-1 flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'checks'
@@ -558,6 +589,25 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <ChevronDown className="w-4 h-4" />
               </button>
             </div>
+          ) : activeTab === 'agent_portal' && onOpenRecordCollection ? (
+            <div className="inline-flex rounded-lg shadow-sm">
+              <button
+                onClick={onOpenRecordCollection}
+                type="button"
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-emerald-600 rounded-l-lg hover:bg-emerald-700 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Wallet className="w-4 h-4" />
+                <span>Record Collection</span>
+              </button>
+              <button
+                onClick={() => setIsMenuOpen((prev) => !prev)}
+                type="button"
+                className="inline-flex items-center px-2 py-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-r-lg border-l border-emerald-500 transition-colors cursor-pointer"
+                title="More intake options"
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            </div>
           ) : activeTab === 'inventory' && onOpenBarcodeScanner ? (
             <div className="inline-flex rounded-lg shadow-sm">
               <button
@@ -713,6 +763,23 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 onClick={() => {
                   setIsMenuOpen(false);
+                  setActiveTab('agent_portal');
+                }}
+                type="button"
+                className="w-full px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors font-medium border-t border-slate-100 cursor-pointer"
+              >
+                <div className="w-7 h-7 rounded bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                  <Briefcase className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-slate-900 font-semibold">Sales Agent &amp; Collections Portal</div>
+                  <div className="text-[11px] text-slate-500">Customer assignments, AR aging &amp; cash remittances</div>
+                </div>
+              </button>
+
+              <button
+                onClick={() => {
+                  setIsMenuOpen(false);
                   setActiveTab('inventory');
                 }}
                 type="button"
@@ -794,6 +861,26 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           <Users className="w-3.5 h-3.5" />
           <span>Clients</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('agent_portal')}
+          type="button"
+          className={`whitespace-nowrap px-3 py-1.5 rounded-lg transition-colors shrink-0 flex items-center gap-1.5 ${
+            activeTab === 'agent_portal'
+              ? 'bg-blue-600 text-white font-semibold shadow-xs'
+              : 'text-slate-600 hover:text-slate-900 bg-white/80 border border-slate-200/60'
+          }`}
+        >
+          <Briefcase className="w-3.5 h-3.5" />
+          <span>Agents</span>
+          {pendingRemittanceCount > 0 && (
+            <span className={`px-1 rounded text-[10px] font-bold ${
+              activeTab === 'agent_portal' ? 'bg-blue-700 text-white' : 'bg-amber-100 text-amber-800'
+            }`}>
+              {pendingRemittanceCount}
+            </span>
+          )}
         </button>
 
         <button

@@ -15,6 +15,9 @@
    - `customerLedger` is strictly append-only (`update: if false`, `delete: if isBootstrapAdmin()`).
    - `inboundEmails` preserves raw inbound PO metadata; non-admins may only update trust verification/extraction status fields and cannot delete archived emails.
    - `mappingRules` bounds learned SKU/UOM/ship-to mapping rules per workspace member with strict string lengths.
+   - `accessRequests` enforces strict applicant-or-admin PII read isolation (`get`/`list`), locks self-created requests to `status == 'pending'`, and prevents applicants from self-approving.
+   - `customers` supports Tier 1 owner/admin edits (full fields including credit limits & agent assignment) and Tier 2 assigned-agent edits (`assignedAgentUid == request.auth.uid`, contact/address/notes only).
+   - `agentCollections` and `agentRemittances` lock terminal states (`verified_posted`/`voided` and `verified_received`/`cancelled`) and forbid deletion; list queries are scoped to owner, assigned agent, or bootstrap admin without `get()`/`exists()`.
 8. **Path ID & Size Hardening**: Every single-doc `get`, `create`, `update`, and `delete` validates `isValidId()` (`^[a-zA-Z0-9_-]+$`, `size <= 128`), bounds every string and array (`size() <= MAX`), and enforces `keys().hasOnly(...)` / `affectedKeys().hasOnly(...)` to block shadow fields.
 
 ---

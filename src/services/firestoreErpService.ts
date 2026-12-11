@@ -46,6 +46,8 @@ import {
   SalesOrderAlertPreferences,
 } from '../utils/orderAlertService';
 
+import { AccessRequestRecord } from '../types/agentPortal';
+
 export const DEFAULT_WORKSPACE_ID = 'prime_choice_corp';
 export const BOOTSTRAP_ADMIN_EMAIL = 'pinoygym@gmail.com';
 export const WORKSPACE_DISPLAY_NAME = 'Prime Choice Marketing Corporation';
@@ -56,6 +58,9 @@ export interface WorkspaceMemberRecord {
   displayName: string;
   role: UserRole;
   branchId: BranchId;
+  territory?: string;
+  employeeCode?: string;
+  status?: 'active' | 'suspended';
   addedByUid: string;
   createdAt?: string;
   updatedAt?: string;
@@ -64,9 +69,12 @@ export interface WorkspaceMemberRecord {
 export interface BootstrapWorkspaceResult {
   isBootstrapAdmin: boolean;
   isMember: boolean;
+  isSuspended?: boolean;
   role: UserRole;
   branchId: BranchId;
   displayName: string;
+  territory?: string;
+  employeeCode?: string;
   alertPreferences: SalesOrderAlertPreferences;
 }
 
@@ -524,6 +532,7 @@ export async function bootstrapUserAndWorkspace(
       return {
         isBootstrapAdmin: true,
         isMember: true,
+        isSuspended: false,
         role: resolvedRole,
         branchId: resolvedBranch,
         displayName: resolvedName,
@@ -543,18 +552,23 @@ export async function bootstrapUserAndWorkspace(
     const memberSnap = await getDoc(memberRef);
     if (memberSnap.exists()) {
       const mData = memberSnap.data();
+      const isSuspended = mData.status === 'suspended';
       return {
         isBootstrapAdmin: false,
-        isMember: true,
+        isMember: !isSuspended,
+        isSuspended,
         role: (mData.role as UserRole) || resolvedRole,
         branchId: (mData.branchId as BranchId) || resolvedBranch,
         displayName: mData.displayName || resolvedName,
+        territory: typeof mData.territory === 'string' ? mData.territory : undefined,
+        employeeCode: typeof mData.employeeCode === 'string' ? mData.employeeCode : undefined,
         alertPreferences,
       };
     }
     return {
       isBootstrapAdmin: false,
       isMember: false,
+      isSuspended: false,
       role: resolvedRole,
       branchId: resolvedBranch,
       displayName: resolvedName,
@@ -709,14 +723,90 @@ export function subscribeWorkspaceErpData(
     }
   );
 
+  // Customers subscription: for non-admin members, merge owned + assignedAgentUid docs
+  const subscribeCustomers = (): Unsubscribe => {
+    const colPath = `workspaces/${DEFAULT_WORKSPACE_ID}/customers`;
+    const sortCustomers = (items: CustomerRecord[]) =>
+      items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+    if (isAdmin) {
+      return onSnapshot(
+        wsCol('customers'),
+        (snap) => {
+          const items = snap.docs.map((d) =>
+            serializeFirestoreDoc<CustomerRecord>(d.id, d.data(), true, 'customers')
+          );
+          onUpdate({ customers: sortCustomers(items) });
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, colPath);
+          } catch (wrapped) {
+            onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
+      );
+    }
+
+    const ownedMap = new Map<string, CustomerRecord>();
+    const assignedMap = new Map<string, CustomerRecord>();
+    const emitMerged = () => {
+      const merged = new Map<string, CustomerRecord>();
+      for (const [k, v] of ownedMap.entries()) merged.set(k, v);
+      for (const [k, v] of assignedMap.entries()) merged.set(k, v);
+      onUpdate({ customers: sortCustomers(Array.from(merged.values())) });
+    };
+
+    const unsubOwned = onSnapshot(
+      query(wsCol('customers'), where('ownerUid', '==', user.uid)),
+      (snap) => {
+        ownedMap.clear();
+        for (const d of snap.docs) {
+          ownedMap.set(
+            d.id,
+            serializeFirestoreDoc<CustomerRecord>(d.id, d.data(), true, 'customers')
+          );
+        }
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, colPath);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+
+    const unsubAssigned = onSnapshot(
+      query(wsCol('customers'), where('assignedAgentUid', '==', user.uid)),
+      (snap) => {
+        assignedMap.clear();
+        for (const d of snap.docs) {
+          assignedMap.set(
+            d.id,
+            serializeFirestoreDoc<CustomerRecord>(d.id, d.data(), true, 'customers')
+          );
+        }
+        emitMerged();
+      },
+      () => {
+        // Ignore secondary listener error if no assigned customers exist yet
+      }
+    );
+
+    return () => {
+      unsubOwned();
+      unsubAssigned();
+    };
+  };
+
   const unsubscribers: Unsubscribe[] = [
     workspaceConfigUnsub,
     subscribeCol('salesOrders', 'salesOrders', (a, b) =>
       String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
     ),
-    subscribeCol('customers', 'customers', (a, b) =>
-      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-    ),
+    subscribeCustomers(),
     subscribeCol('bankChecks', 'checks', (a, b) =>
       String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
     ),
@@ -1015,13 +1105,29 @@ export function normalizeCustomerPayload(customer: CustomerRecord, docId: string
       customer.sourceDocument && typeof customer.sourceDocument === 'object'
         ? customer.sourceDocument
         : undefined,
+    assignedAgentUid: cleanOptionalString(customer.assignedAgentUid, 128),
+    assignedAgentName: cleanOptionalString(customer.assignedAgentName, 120),
+    assignedTerritory: cleanOptionalString(customer.assignedTerritory, 120),
+    assignedBranchId:
+      customer.assignedBranchId === 'gensan' || customer.assignedBranchId === 'davao_main'
+        ? customer.assignedBranchId
+        : undefined,
+    collectionFrequency:
+      customer.collectionFrequency &&
+      (['weekly', 'biweekly', 'monthly', 'per_invoice'] as const).includes(
+        customer.collectionFrequency
+      )
+        ? customer.collectionFrequency
+        : undefined,
+    assignedAt: cleanOptionalString(customer.assignedAt, 64),
   });
 }
 
 export async function upsertCustomerInFirestore(
   user: User,
   customer: CustomerRecord,
-  isUpdate: boolean
+  isUpdate: boolean,
+  options?: { isAssignedAgentOnly?: boolean }
 ): Promise<CustomerRecord> {
   const uid = currentUid(user);
   const docId = sanitizeFirestoreId(customer.id, 'cust');
@@ -1030,13 +1136,29 @@ export async function upsertCustomerInFirestore(
 
   try {
     if (isUpdate) {
-      const updatePayload = buildUpdatePayload(normalized, [
-        'id',
-        'workspaceId',
-        'ownerUid',
-        'createdAt',
-      ]);
-      await updateDoc(wsDoc('customers', docId), updatePayload);
+      if (options?.isAssignedAgentOnly && !isBootstrapAdminUser(user)) {
+        // Tier 2 assigned-agent update: only allowed profile/contact fields
+        const tier2Payload = stripUndefinedDeep({
+          fullName: normalized.fullName,
+          email: normalized.email,
+          phone: normalized.phone,
+          streetAddress: normalized.streetAddress,
+          city: normalized.city,
+          stateOrProvince: normalized.stateOrProvince,
+          postalCode: normalized.postalCode,
+          notes: normalized.notes,
+          updatedAt: serverTimestamp(),
+        });
+        await updateDoc(wsDoc('customers', docId), tier2Payload);
+      } else {
+        const updatePayload = buildUpdatePayload(normalized, [
+          'id',
+          'workspaceId',
+          'ownerUid',
+          'createdAt',
+        ]);
+        await updateDoc(wsDoc('customers', docId), updatePayload);
+      }
     } else {
       await setDoc(wsDoc('customers', docId), {
         ...normalized,
@@ -1614,33 +1736,76 @@ export async function upsertStockTransferInFirestore(
   }
 }
 
-// --- TEAM ACCESS MANAGEMENT (ADMIN ONLY) ---
+// --- TEAM ACCESS MANAGEMENT & SELF-SERVICE REGISTRATION ---
+
+function mapWorkspaceMemberDoc(id: string, data: Record<string, any>): WorkspaceMemberRecord {
+  return {
+    uid: data.uid || id,
+    workspaceId: data.workspaceId || DEFAULT_WORKSPACE_ID,
+    displayName: data.displayName || 'Staff Member',
+    role: (data.role as UserRole) || 'encoder',
+    branchId: (data.branchId as BranchId) || 'davao_main',
+    territory: typeof data.territory === 'string' ? data.territory : undefined,
+    employeeCode: typeof data.employeeCode === 'string' ? data.employeeCode : undefined,
+    status: data.status === 'suspended' ? 'suspended' : 'active',
+    addedByUid: data.addedByUid || '',
+    createdAt: String(serializeTimestampValue(data.createdAt) || ''),
+    updatedAt: String(serializeTimestampValue(data.updatedAt) || ''),
+  };
+}
 
 export async function listWorkspaceMembers(): Promise<WorkspaceMemberRecord[]> {
   const path = `workspaces/${DEFAULT_WORKSPACE_ID}/members`;
   try {
     const snap = await getDocs(wsCol('members'));
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        uid: data.uid || d.id,
-        workspaceId: data.workspaceId || DEFAULT_WORKSPACE_ID,
-        displayName: data.displayName || 'Staff Member',
-        role: (data.role as UserRole) || 'encoder',
-        branchId: (data.branchId as BranchId) || 'davao_main',
-        addedByUid: data.addedByUid || '',
-        createdAt: String(serializeTimestampValue(data.createdAt) || ''),
-        updatedAt: String(serializeTimestampValue(data.updatedAt) || ''),
-      };
-    });
+    return snap.docs.map((d) => mapWorkspaceMemberDoc(d.id, d.data()));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
+export function subscribeWorkspaceMembers(
+  user: User,
+  onUpdate: (members: WorkspaceMemberRecord[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const isAdmin = isBootstrapAdminUser(user);
+  const path = `workspaces/${DEFAULT_WORKSPACE_ID}/members`;
+  const q = isAdmin
+    ? wsCol('members')
+    : query(wsCol('members'), where('uid', '==', user.uid));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapWorkspaceMemberDoc(d.id, d.data()))
+        .sort((a, b) => a.displayName.localeCompare(b.displayName));
+      onUpdate(list);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
 export async function upsertWorkspaceMember(
   adminUser: User,
-  member: { uid: string; displayName: string; role: UserRole; branchId: BranchId }
+  member: {
+    uid: string;
+    displayName: string;
+    role: UserRole;
+    branchId: BranchId;
+    territory?: string;
+    employeeCode?: string;
+    status?: 'active' | 'suspended';
+  }
 ): Promise<void> {
   const memberUid = sanitizeFirestoreId(member.uid, '');
   if (!memberUid) {
@@ -1648,27 +1813,56 @@ export async function upsertWorkspaceMember(
   }
   const path = `workspaces/${DEFAULT_WORKSPACE_ID}/members/${memberUid}`;
   const memberRef = doc(db, 'workspaces', DEFAULT_WORKSPACE_ID, 'members', memberUid);
+  const safeName = member.displayName.trim().slice(0, 120) || 'Staff Member';
+  const safeTerritory = cleanOptionalString(member.territory, 120);
+  const safeEmpCode = cleanOptionalString(member.employeeCode, 40);
+  const safeStatus: 'active' | 'suspended' =
+    member.status === 'suspended' ? 'suspended' : 'active';
 
   try {
     const existing = await getDoc(memberRef);
     if (existing.exists()) {
-      await updateDoc(memberRef, {
-        displayName: member.displayName.trim().slice(0, 120) || 'Staff Member',
-        role: member.role,
-        branchId: member.branchId,
-        updatedAt: serverTimestamp(),
-      });
+      await updateDoc(
+        memberRef,
+        stripUndefinedDeep({
+          displayName: safeName,
+          role: member.role,
+          branchId: member.branchId,
+          territory: safeTerritory,
+          employeeCode: safeEmpCode,
+          status: safeStatus,
+          updatedAt: serverTimestamp(),
+        })
+      );
     } else {
-      await setDoc(memberRef, {
-        uid: memberUid,
-        workspaceId: DEFAULT_WORKSPACE_ID,
-        displayName: member.displayName.trim().slice(0, 120) || 'Staff Member',
+      await setDoc(
+        memberRef,
+        stripUndefinedDeep({
+          uid: memberUid,
+          workspaceId: DEFAULT_WORKSPACE_ID,
+          displayName: safeName,
+          role: member.role,
+          branchId: member.branchId,
+          territory: safeTerritory,
+          employeeCode: safeEmpCode,
+          status: safeStatus,
+          addedByUid: adminUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+
+    // Also sync role/branchId onto /users/{memberUid} when profile already exists
+    const userProfileRef = doc(db, 'users', memberUid);
+    const userSnap = await getDoc(userProfileRef).catch(() => null);
+    if (userSnap?.exists()) {
+      await updateDoc(userProfileRef, {
+        displayName: safeName,
         role: member.role,
         branchId: member.branchId,
-        addedByUid: adminUser.uid,
-        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      }).catch(() => undefined);
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -1682,6 +1876,258 @@ export async function removeWorkspaceMember(memberUid: string): Promise<void> {
     await deleteDoc(doc(db, 'workspaces', DEFAULT_WORKSPACE_ID, 'members', cleanedUid));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+function mapAccessRequestDoc(id: string, data: Record<string, any>): AccessRequestRecord {
+  return {
+    id,
+    uid: data.uid || id,
+    displayName: data.displayName || 'Applicant',
+    applicantEmail: data.applicantEmail || '',
+    requestedRole: (data.requestedRole as UserRole) || 'agent',
+    requestedBranchId: (data.requestedBranchId as BranchId) || 'davao_main',
+    requestedTerritory:
+      typeof data.requestedTerritory === 'string' ? data.requestedTerritory : undefined,
+    employeeCode: typeof data.employeeCode === 'string' ? data.employeeCode : undefined,
+    phoneNumber: typeof data.phoneNumber === 'string' ? data.phoneNumber : undefined,
+    notes: typeof data.notes === 'string' ? data.notes : undefined,
+    status:
+      data.status === 'approved' || data.status === 'rejected' ? data.status : 'pending',
+    reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : undefined,
+    reviewedByUid: typeof data.reviewedByUid === 'string' ? data.reviewedByUid : undefined,
+    reviewedAt: typeof data.reviewedAt === 'string' ? data.reviewedAt : undefined,
+    approvedRole: data.approvedRole as UserRole | undefined,
+    approvedBranchId: data.approvedBranchId as BranchId | undefined,
+    rejectionReason: typeof data.rejectionReason === 'string' ? data.rejectionReason : undefined,
+    createdAt: String(serializeTimestampValue(data.createdAt) || ''),
+    updatedAt: String(serializeTimestampValue(data.updatedAt) || ''),
+  };
+}
+
+export async function submitAccessRequestInFirestore(
+  user: User,
+  payload: {
+    displayName: string;
+    requestedRole: UserRole;
+    requestedBranchId: BranchId;
+    requestedTerritory?: string;
+    employeeCode?: string;
+    phoneNumber?: string;
+    notes?: string;
+  }
+): Promise<AccessRequestRecord> {
+  const uid = currentUid(user);
+  const path = `workspaces/${DEFAULT_WORKSPACE_ID}/accessRequests/${uid}`;
+  const reqRef = wsDoc('accessRequests', uid);
+
+  const safeName = cleanRequiredString(
+    payload.displayName || user.displayName || user.email,
+    'Staff Applicant',
+    120
+  );
+  const safeEmail = cleanRequiredString(user.email, 'staff@primechoice.ph', 254);
+
+  try {
+    const existing = await getDoc(reqRef);
+    const body = stripUndefinedDeep({
+      displayName: safeName,
+      applicantEmail: safeEmail,
+      requestedRole: payload.requestedRole,
+      requestedBranchId: payload.requestedBranchId,
+      requestedTerritory: cleanOptionalNonEmptyString(payload.requestedTerritory, 120),
+      employeeCode: cleanOptionalNonEmptyString(payload.employeeCode, 40),
+      phoneNumber: cleanOptionalNonEmptyString(payload.phoneNumber, 40),
+      notes: cleanOptionalNonEmptyString(payload.notes, 500),
+      status: 'pending' as const,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (existing.exists()) {
+      await updateDoc(reqRef, body);
+    } else {
+      await setDoc(reqRef, {
+        id: uid,
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        uid,
+        ...body,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    const updated = await getDoc(reqRef);
+    return mapAccessRequestDoc(uid, updated.data() || body);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeOwnAccessRequest(
+  user: User,
+  onUpdate: (req: AccessRequestRecord | null) => void
+): Unsubscribe {
+  const reqRef = wsDoc('accessRequests', user.uid);
+  return onSnapshot(
+    reqRef,
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+      } else {
+        onUpdate(mapAccessRequestDoc(snap.id, snap.data()));
+      }
+    },
+    () => {
+      onUpdate(null);
+    }
+  );
+}
+
+export function subscribeAccessRequests(
+  user: User,
+  onUpdate: (requests: AccessRequestRecord[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  const isAdmin = isBootstrapAdminUser(user);
+  const path = `workspaces/${DEFAULT_WORKSPACE_ID}/accessRequests`;
+  const q = isAdmin
+    ? wsCol('accessRequests')
+    : query(wsCol('accessRequests'), where('uid', '==', user.uid));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapAccessRequestDoc(d.id, d.data()))
+        .sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+      onUpdate(items);
+    },
+    (error) => {
+      if (onError) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export async function approveAccessRequestInFirestore(
+  adminUser: User,
+  request: AccessRequestRecord,
+  overrides: {
+    role: UserRole;
+    branchId: BranchId;
+    territory?: string;
+    employeeCode?: string;
+    displayName?: string;
+  }
+): Promise<void> {
+  const targetUid = sanitizeFirestoreId(request.uid, '');
+  const path = `workspaces/${DEFAULT_WORKSPACE_ID}/accessRequests/${targetUid}`;
+  const reqRef = wsDoc('accessRequests', targetUid);
+  const memberRef = doc(db, 'workspaces', DEFAULT_WORKSPACE_ID, 'members', targetUid);
+  const userProfileRef = doc(db, 'users', targetUid);
+  const nowIso = new Date().toISOString();
+  const safeName = cleanRequiredString(
+    overrides.displayName || request.displayName,
+    'Staff Member',
+    120
+  );
+
+  try {
+    const [existingMember, existingProfile] = await Promise.all([
+      getDoc(memberRef),
+      getDoc(userProfileRef).catch(() => null),
+    ]);
+
+    const batch = writeBatch(db);
+    if (existingMember.exists()) {
+      batch.update(
+        memberRef,
+        stripUndefinedDeep({
+          displayName: safeName,
+          role: overrides.role,
+          branchId: overrides.branchId,
+          territory: cleanOptionalString(overrides.territory ?? request.requestedTerritory, 120),
+          employeeCode: cleanOptionalString(overrides.employeeCode ?? request.employeeCode, 40),
+          status: 'active',
+          updatedAt: serverTimestamp(),
+        })
+      );
+    } else {
+      batch.set(
+        memberRef,
+        stripUndefinedDeep({
+          uid: targetUid,
+          workspaceId: DEFAULT_WORKSPACE_ID,
+          displayName: safeName,
+          role: overrides.role,
+          branchId: overrides.branchId,
+          territory: cleanOptionalString(overrides.territory ?? request.requestedTerritory, 120),
+          employeeCode: cleanOptionalString(overrides.employeeCode ?? request.employeeCode, 40),
+          status: 'active',
+          addedByUid: adminUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+
+    if (existingProfile?.exists()) {
+      batch.update(userProfileRef, {
+        displayName: safeName,
+        role: overrides.role,
+        branchId: overrides.branchId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.update(
+      reqRef,
+      stripUndefinedDeep({
+        status: 'approved',
+        approvedRole: overrides.role,
+        approvedBranchId: overrides.branchId,
+        reviewedBy: cleanRequiredString(adminUser.displayName || adminUser.email, 'Admin', 120),
+        reviewedByUid: adminUser.uid,
+        reviewedAt: nowIso,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function rejectAccessRequestInFirestore(
+  adminUser: User,
+  requestUid: string,
+  reason: string
+): Promise<void> {
+  const targetUid = sanitizeFirestoreId(requestUid, '');
+  const path = `workspaces/${DEFAULT_WORKSPACE_ID}/accessRequests/${targetUid}`;
+  try {
+    await updateDoc(
+      wsDoc('accessRequests', targetUid),
+      stripUndefinedDeep({
+        status: 'rejected',
+        rejectionReason: cleanRequiredString(
+          reason,
+          'Access request declined by administrator.',
+          400
+        ),
+        reviewedBy: cleanRequiredString(adminUser.displayName || adminUser.email, 'Admin', 120),
+        reviewedByUid: adminUser.uid,
+        reviewedAt: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

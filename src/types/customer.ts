@@ -24,6 +24,18 @@ export interface CustomerRecord {
   authorizedDomains?: string[];
   /** Optional contract unit price list by SKU for automated price-off-contract checks. */
   contractPrices?: CustomerContractPrice[];
+  /** Assigned field sales / collection agent UID (links to workspace member). */
+  assignedAgentUid?: string;
+  /** Display name of assigned sales / collection agent. */
+  assignedAgentName?: string;
+  /** Territory / route area covered for this account (e.g., Davao North / Bajada). */
+  assignedTerritory?: string;
+  /** Primary servicing branch for this customer account. */
+  assignedBranchId?: 'davao_main' | 'gensan';
+  /** Scheduled collection follow-up cadence. */
+  collectionFrequency?: 'weekly' | 'biweekly' | 'monthly' | 'per_invoice';
+  /** ISO timestamp when the account was assigned to the current agent. */
+  assignedAt?: string;
   confidenceScore?: number;
   documentSummary?: string;
   createdAt: string;

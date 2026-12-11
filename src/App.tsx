@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { User } from 'firebase/auth';
 import { Navbar, AppNavTab } from './components/Navbar';
 import { CustomerTable } from './components/CustomerTable';
@@ -27,13 +27,17 @@ import { ARSettlementView } from './components/ARSettlementView';
 import { LegacyBotConsoleView } from './components/LegacyBotConsoleView';
 import { LogisticsDispatchView } from './components/LogisticsDispatchView';
 import { VoiceCopilotDrawer } from './components/VoiceCopilotDrawer';
-import { TeamAccessModal } from './components/TeamAccessModal';
+import { TeamAccessModal, TeamModalTab } from './components/TeamAccessModal';
 import { OrderAlertSettingsModal } from './components/OrderAlertSettingsModal';
 import { DocumentParserView } from './components/DocumentParserView';
 import { InventoryManagementView } from './components/InventoryManagementView';
 import { AccountingSystemView } from './components/AccountingSystemView';
 import { TransactionPrintModal } from './components/TransactionPrintModal';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { AuthPortalScreen, PendingRegistrationDraft } from './components/AuthPortalScreen';
+import { AgentPortalView, AgentPortalSubTab } from './components/AgentPortalView';
+import { AgentCollectionModal } from './components/AgentCollectionModal';
+import { AgentRemittanceModal } from './components/AgentRemittanceModal';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { VoiceWorkspaceSnapshot, VoiceToolCallbacks } from './utils/liveVoiceTools';
 import {
   DEFAULT_ORDER_ALERT_PREFERENCES,
@@ -64,6 +68,12 @@ import {
   JournalEntry,
   SupplierRecord,
 } from './types/accounting';
+import {
+  AccessRequestRecord,
+  AgentCollectionRecord,
+  AgentRemittanceBatch,
+  CustomerArAgingSummary,
+} from './types/agentPortal';
 
 import { testFirestoreConnection } from './services/firebase';
 import {
@@ -77,7 +87,6 @@ import {
   atomicPostSettlementAndLedgerInFirestore,
   batchCreateSalesOrdersInFirestore,
   batchUpsertCustomersInFirestore,
-  BOOTSTRAP_ADMIN_EMAIL,
   bootstrapUserAndWorkspace,
   BootstrapWorkspaceResult,
   createDepositSlipAndMarkChecksInFirestore,
@@ -86,7 +95,11 @@ import {
   deleteMappingRuleInFirestore,
   deleteSalesOrderInFirestore,
   sanitizeFirestoreId,
+  submitAccessRequestInFirestore,
+  subscribeAccessRequests,
+  subscribeOwnAccessRequest,
   subscribeWorkspaceErpData,
+  subscribeWorkspaceMembers,
   updateOwnOrderAlertPreferences,
   updateOwnUserPreferences,
   updateWorkspaceGovernanceConfigInFirestore,
@@ -100,7 +113,17 @@ import {
   upsertSalesOrderInFirestore,
   upsertSettlementProposalInFirestore,
   upsertStockTransferInFirestore,
+  WorkspaceMemberRecord,
 } from './services/firestoreErpService';
+import {
+  bulkAssignCustomersToAgentInFirestore,
+  createAgentCollectionInFirestore,
+  flagRemittanceDiscrepancyInFirestore,
+  incrementAgentRemittancePrintCountInFirestore,
+  submitAgentRemittanceInFirestore,
+  subscribeAgentPortalData,
+  verifyAgentRemittanceInFirestore,
+} from './services/firestoreAgentPortalService';
 import {
   batchSeedInventoryAndAccountingInFirestore,
   createApPaymentVoucherInFirestore,
@@ -140,24 +163,24 @@ import {
   canPostToAccountingPeriod,
   DEFAULT_CHART_OF_ACCOUNTS,
 } from './utils/accountingEngine';
+import {
+  buildJournalEntryForVerifiedRemittance,
+  buildLedgerEntriesForVerifiedRemittance,
+  computeCustomerArSummaries,
+  normalizePartyName,
+} from './utils/agentPortalEngine';
 import { PrintableDocumentPayload } from './utils/printTransactionForms';
 
 import {
   AlertCircle,
   Bot,
-  Building2,
   CheckCircle2,
-  Copy,
   CreditCard,
   FileSpreadsheet,
   Loader2,
-  LogIn,
-  LogOut,
   Plus,
   Printer,
   Receipt,
-  RefreshCw,
-  ShieldCheck,
   Sparkles,
   Truck,
   Upload,
@@ -172,7 +195,8 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [firestoreSyncError, setFirestoreSyncError] = useState<string | null>(null);
-  const [copiedUid, setCopiedUid] = useState<boolean>(false);
+  const pendingRegistrationDraftRef = useRef<PendingRegistrationDraft | null>(null);
+  const hasAutoRoutedAgentRef = useRef<boolean>(false);
 
   // Live Firestore ERP Collections
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
@@ -189,6 +213,13 @@ export default function App() {
   const [governanceConfig, setGovernanceConfig] = useState<WorkspaceGovernanceConfig>(
     DEFAULT_WORKSPACE_GOVERNANCE
   );
+
+  // Live Firestore Team, Access Requests & Sales Agent Portal Collections
+  const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMemberRecord[]>([]);
+  const [accessRequests, setAccessRequests] = useState<AccessRequestRecord[]>([]);
+  const [ownAccessRequest, setOwnAccessRequest] = useState<AccessRequestRecord | null>(null);
+  const [agentCollections, setAgentCollections] = useState<AgentCollectionRecord[]>([]);
+  const [agentRemittances, setAgentRemittances] = useState<AgentRemittanceBatch[]>([]);
 
   // Live Firestore Inventory & Double-Entry Accounting Collections
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
@@ -216,6 +247,14 @@ export default function App() {
   const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerRecord | null>(null);
 
+  // Agent Portal Modals & Navigation Filters
+  const [isCollectionModalOpen, setIsCollectionModalOpen] = useState<boolean>(false);
+  const [collectionPreselectedCustomerId, setCollectionPreselectedCustomerId] = useState<string | null>(null);
+  const [isRemittanceModalOpen, setIsRemittanceModalOpen] = useState<boolean>(false);
+  const [remittanceTargetAgentUid, setRemittanceTargetAgentUid] = useState<string | null>(null);
+  const [agentPortalSubTab, setAgentPortalSubTab] = useState<AgentPortalSubTab>('portfolio');
+  const [agentPortalFilterUid, setAgentPortalFilterUid] = useState<string | undefined>(undefined);
+
   // Check Modals & Drawers
   const [isCheckScanModalOpen, setIsCheckScanModalOpen] = useState<boolean>(false);
   const [isDepositSlipModalOpen, setIsDepositSlipModalOpen] = useState<boolean>(false);
@@ -235,7 +274,7 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isVoiceCopilotOpen, setIsVoiceCopilotOpen] = useState<boolean>(false);
   const [isTeamAccessModalOpen, setIsTeamAccessModalOpen] = useState<boolean>(false);
-  const [teamModalInitialTab, setTeamModalInitialTab] = useState<'members' | 'governance'>('members');
+  const [teamModalInitialTab, setTeamModalInitialTab] = useState<TeamModalTab>('members');
   const [isOrderAlertSettingsOpen, setIsOrderAlertSettingsOpen] = useState<boolean>(false);
   const [alertPreferences, setAlertPreferences] = useState<SalesOrderAlertPreferences>(
     DEFAULT_ORDER_ALERT_PREFERENCES
@@ -263,6 +302,31 @@ export default function App() {
       setSelectedBranch(access.branchId);
       setCurrentRole(access.role);
       setAlertPreferences(access.alertPreferences);
+
+      // Auto-submit self-service registration request if user signed in via the Register tab
+      if (!access.isMember && !access.isSuspended && pendingRegistrationDraftRef.current) {
+        const draft = pendingRegistrationDraftRef.current;
+        pendingRegistrationDraftRef.current = null;
+        try {
+          const submitted = await submitAccessRequestInFirestore(user, draft);
+          setOwnAccessRequest(submitted);
+        } catch (regErr) {
+          console.warn('Auto registration submission note:', regErr);
+        }
+      } else {
+        pendingRegistrationDraftRef.current = null;
+      }
+
+      // Auto-route Field Sales Agents straight into their Sales Agent Portal on initial login
+      if (
+        access.isMember &&
+        access.role === 'agent' &&
+        !access.isBootstrapAdmin &&
+        !hasAutoRoutedAgentRef.current
+      ) {
+        hasAutoRoutedAgentRef.current = true;
+        setActiveTab('agent_portal');
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unable to initialize workspace access.';
       setAuthError(msg);
@@ -282,7 +346,13 @@ export default function App() {
       if (user) {
         void runBootstrap(user);
       } else {
+        hasAutoRoutedAgentRef.current = false;
         setWorkspaceAccess(null);
+        setOwnAccessRequest(null);
+        setWorkspaceMembers([]);
+        setAccessRequests([]);
+        setAgentCollections([]);
+        setAgentRemittances([]);
         setAlertPreferences(DEFAULT_ORDER_ALERT_PREFERENCES);
         setCustomers([]);
         setChecks([]);
@@ -310,6 +380,17 @@ export default function App() {
 
     return () => unsubscribe();
   }, [runBootstrap]);
+
+  // Subscribe to own access request status while waiting for admin approval
+  useEffect(() => {
+    if (!authUser || workspaceAccess?.isMember) {
+      setOwnAccessRequest(null);
+      return;
+    }
+    return subscribeOwnAccessRequest(authUser, (req) => {
+      setOwnAccessRequest(req);
+    });
+  }, [authUser, workspaceAccess?.isMember]);
 
   // Subscribe to active in-memory Gmail intake mailbox (supports any Google account)
   useEffect(() => {
@@ -364,11 +445,37 @@ export default function App() {
       }
     );
 
+    const unsubscribeMembers = subscribeWorkspaceMembers(
+      authUser,
+      (members) => setWorkspaceMembers(members),
+      (err) => setFirestoreSyncError(err.message)
+    );
+
+    const unsubscribeAgentPortal = subscribeAgentPortalData(
+      authUser,
+      (partial) => {
+        if (partial.agentCollections !== undefined) setAgentCollections(partial.agentCollections);
+        if (partial.agentRemittances !== undefined) setAgentRemittances(partial.agentRemittances);
+      },
+      (err) => setFirestoreSyncError(err.message)
+    );
+
+    const unsubscribeRequests = workspaceAccess.isBootstrapAdmin
+      ? subscribeAccessRequests(
+          authUser,
+          (reqs) => setAccessRequests(reqs),
+          (err) => setFirestoreSyncError(err.message)
+        )
+      : () => undefined;
+
     return () => {
       unsubscribeErp();
       unsubscribeInvAcct();
+      unsubscribeMembers();
+      unsubscribeAgentPortal();
+      unsubscribeRequests();
     };
-  }, [authUser, workspaceAccess?.isMember]);
+  }, [authUser, workspaceAccess?.isMember, workspaceAccess?.isBootstrapAdmin]);
 
   // Redirect away from hidden optional modules if Admin disables them
   useEffect(() => {
@@ -385,19 +492,29 @@ export default function App() {
     isVoiceCopilotOpen,
   ]);
 
-  const handleSignIn = async () => {
+  const handleSignIn = async (registrationDraft?: PendingRegistrationDraft) => {
+    pendingRegistrationDraftRef.current = registrationDraft || null;
     setIsSigningIn(true);
     setAuthError(null);
     try {
       const res = await googleSignIn();
       if (!res) {
+        pendingRegistrationDraftRef.current = null;
         setAuthError('Google sign-in popup was closed before completing authentication.');
       }
     } catch (err: unknown) {
+      pendingRegistrationDraftRef.current = null;
       setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
       setIsSigningIn(false);
     }
+  };
+
+  const handleSubmitAccessRequest = async (draft: PendingRegistrationDraft) => {
+    if (!authUser) return;
+    const saved = await submitAccessRequestInFirestore(authUser, draft);
+    setOwnAccessRequest(saved);
+    showToast('Staff access request submitted to Prime Choice Admin for approval.');
   };
 
   const handleSignOut = async () => {
@@ -843,13 +960,19 @@ export default function App() {
     if (!authUser) return;
     const existing = customers.find((c) => c.id === id);
     if (!existing) return;
+    const isAssignedAgentOnly =
+      !workspaceAccess?.isBootstrapAdmin &&
+      effectiveRole === 'agent' &&
+      existing.assignedAgentUid === authUser.uid;
     const updatedRecord: CustomerRecord = {
       ...existing,
       ...updates,
       updatedAt: new Date().toISOString(),
     };
     try {
-      const saved = await upsertCustomerInFirestore(authUser, updatedRecord, true);
+      const saved = await upsertCustomerInFirestore(authUser, updatedRecord, true, {
+        isAssignedAgentOnly,
+      });
       setSelectedCustomer(saved);
       showToast('Customer record updated successfully.');
     } catch (err: unknown) {
@@ -1145,6 +1268,302 @@ export default function App() {
     );
   };
 
+  // --- Sales Agent Portal, Customer Assignments, Collections & Remittance Handlers ---
+  const customerArSummaries = useMemo(
+    () => computeCustomerArSummaries(customers, salesOrders, ledger, agentCollections),
+    [customers, salesOrders, ledger, agentCollections]
+  );
+
+  const customerArMap = useMemo<Record<string, CustomerArAgingSummary>>(() => {
+    const map: Record<string, CustomerArAgingSummary> = {};
+    for (const s of customerArSummaries) {
+      map[s.customerId] = s;
+    }
+    return map;
+  }, [customerArSummaries]);
+
+  const assignedCustomerCountsByUid = useMemo<Record<string, number>>(() => {
+    const counts: Record<string, number> = {};
+    for (const c of customers) {
+      if (c.assignedAgentUid) {
+        counts[c.assignedAgentUid] = (counts[c.assignedAgentUid] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [customers]);
+
+  const pendingAccessRequestCount = useMemo(
+    () => accessRequests.filter((r) => r.status === 'pending').length,
+    [accessRequests]
+  );
+
+  const pendingRemittanceCount = useMemo(
+    () => agentRemittances.filter((r) => r.status === 'submitted').length,
+    [agentRemittances]
+  );
+
+  const canManageAssignments = Boolean(
+    workspaceAccess?.isBootstrapAdmin || USER_ROLES[effectiveRole]?.canManageAgentAssignments
+  );
+
+  const canDeleteCustomers = Boolean(
+    workspaceAccess?.isBootstrapAdmin || effectiveRole !== 'agent'
+  );
+
+  const currentMemberRecord = useMemo(
+    () => workspaceMembers.find((m) => m.uid === authUser?.uid),
+    [workspaceMembers, authUser?.uid]
+  );
+
+  const selectedCustomerLedger = useMemo(() => {
+    if (!selectedCustomer) return [];
+    const custKey = normalizePartyName(selectedCustomer.fullName);
+    return ledger.filter(
+      (e) =>
+        e.customerId === selectedCustomer.id ||
+        (custKey.length > 0 &&
+          (normalizePartyName(e.companyName) === custKey ||
+            normalizePartyName(e.customerName) === custKey))
+    );
+  }, [selectedCustomer, ledger]);
+
+  const handleQuickAssignAgent = async (customer: CustomerRecord, agentUid: string) => {
+    if (!authUser) return;
+    const member = workspaceMembers.find((m) => m.uid === agentUid);
+    try {
+      await bulkAssignCustomersToAgentInFirestore({
+        customerIds: [customer.id],
+        agentUid: member ? member.uid : '',
+        agentName: member ? member.displayName : '',
+        territory: member?.territory || customer.assignedTerritory || '',
+        branchId: member?.branchId || customer.assignedBranchId,
+        collectionFrequency: customer.collectionFrequency,
+      });
+      showToast(
+        member
+          ? `Assigned "${customer.fullName}" to ${member.displayName}.`
+          : `Cleared field agent assignment for "${customer.fullName}".`
+      );
+    } catch (err: unknown) {
+      showToast(`Assignment failed: ${err instanceof Error ? err.message : 'Error'}`);
+    }
+  };
+
+  const handleBulkAssignCustomers = async (params: {
+    customerIds: string[];
+    agentUid: string;
+    agentName: string;
+    territory: string;
+    branchId?: BranchId;
+    collectionFrequency?: 'weekly' | 'biweekly' | 'monthly' | 'per_invoice';
+  }) => {
+    if (!authUser || params.customerIds.length === 0) return;
+    try {
+      await bulkAssignCustomersToAgentInFirestore(params);
+      showToast(
+        params.agentUid
+          ? `Assigned ${params.customerIds.length} customer(s) to ${params.agentName}.`
+          : `Unassigned ${params.customerIds.length} customer(s).`
+      );
+    } catch (err: unknown) {
+      showToast(`Bulk assignment failed: ${err instanceof Error ? err.message : 'Error'}`);
+    }
+  };
+
+  const handleCreateAgentCollection = async (record: AgentCollectionRecord) => {
+    if (!authUser) return;
+    try {
+      const { collection: saved, createdCheck } = await createAgentCollectionInFirestore(
+        authUser,
+        record
+      );
+      showToast(
+        createdCheck
+          ? `Logged ${saved.receiptNumber} (₱${saved.amountCollected.toLocaleString('en-PH', { minimumFractionDigits: 2 })}) & added Check #${createdCheck.checkNumber} to Checks Vault.`
+          : `Logged collection receipt ${saved.receiptNumber} for ${saved.customerName}.`
+      );
+    } catch (err: unknown) {
+      showToast(`Failed to record collection: ${err instanceof Error ? err.message : 'Error'}`);
+      throw err;
+    }
+  };
+
+  const handleSubmitAgentRemittance = async (batch: AgentRemittanceBatch) => {
+    if (!authUser) return;
+    try {
+      const saved = await submitAgentRemittanceInFirestore(authUser, batch);
+      showToast(
+        `Submitted Remittance Batch ${saved.remittanceNumber} (${saved.collectionCount} receipts totaling ₱${saved.totalRemittedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}) for Cashier verification.`
+      );
+    } catch (err: unknown) {
+      showToast(`Failed to submit remittance: ${err instanceof Error ? err.message : 'Error'}`);
+      throw err;
+    }
+  };
+
+  const handleVerifyAgentRemittance = async (params: {
+    remittance: AgentRemittanceBatch;
+    cashierReceiptNumber: string;
+  }) => {
+    if (!authUser) return;
+    const { remittance, cashierReceiptNumber } = params;
+    const periodCheck = canPostToAccountingPeriod(
+      remittance.remittanceDate,
+      accountingPeriods,
+      effectiveRole
+    );
+    if (!periodCheck.allowed) {
+      showToast(periodCheck.reason || 'Accounting period is closed for this remittance date.');
+      return;
+    }
+
+    const batchCollections = agentCollections.filter((c) =>
+      remittance.collectionIds.includes(c.id)
+    );
+    const newLedgerEntries = buildLedgerEntriesForVerifiedRemittance(
+      remittance,
+      batchCollections,
+      ledger
+    );
+    const glEntry = buildJournalEntryForVerifiedRemittance({
+      remittance,
+      batchCollections,
+      existingJournalEntries: journalEntries,
+      verifiedBy: `${currentUserName} (${USER_ROLES[effectiveRole].label})`,
+      verifiedByUid: authUser.uid,
+      chartOfAccounts: chartOfAccounts.length > 0 ? chartOfAccounts : DEFAULT_CHART_OF_ACCOUNTS,
+    });
+
+    try {
+      await verifyAgentRemittanceInFirestore({
+        user: authUser,
+        remittance,
+        batchCollections,
+        ledgerEntries: newLedgerEntries,
+        journalEntry: glEntry,
+        cashierReceiptNumber,
+        verifiedBy: `${currentUserName} (${USER_ROLES[effectiveRole].label})`,
+      });
+      showToast(
+        `Verified ${remittance.remittanceNumber} (CR #${cashierReceiptNumber}) — posted ${newLedgerEntries.length} AR ledger credit(s) & GL ${glEntry.entryNumber}.`
+      );
+    } catch (err: unknown) {
+      showToast(`Verification failed: ${err instanceof Error ? err.message : 'Error'}`);
+      throw err;
+    }
+  };
+
+  const handleFlagRemittanceDiscrepancy = async (params: {
+    remittance: AgentRemittanceBatch;
+    discrepancyAmount: number;
+    discrepancyNotes: string;
+  }) => {
+    if (!authUser) return;
+    try {
+      await flagRemittanceDiscrepancyInFirestore({
+        user: authUser,
+        remittance: params.remittance,
+        discrepancyAmount: params.discrepancyAmount,
+        discrepancyNotes: params.discrepancyNotes,
+        flaggedBy: `${currentUserName} (${USER_ROLES[effectiveRole].label})`,
+      });
+      showToast(`Flagged discrepancy on ${params.remittance.remittanceNumber} for audit review.`);
+    } catch (err: unknown) {
+      showToast(`Failed to flag discrepancy: ${err instanceof Error ? err.message : 'Error'}`);
+      throw err;
+    }
+  };
+
+  const handlePrintCustomerSoa = (customer: CustomerRecord) => {
+    const summary = customerArMap[customer.id];
+    const custKey = normalizePartyName(customer.fullName);
+    const rows = ledger
+      .filter(
+        (e) =>
+          !e.isReversed &&
+          (e.customerId === customer.id ||
+            (custKey.length > 0 &&
+              (normalizePartyName(e.companyName) === custKey ||
+                normalizePartyName(e.customerName) === custKey)))
+      )
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((e) => ({
+        date: e.date,
+        reference: e.referenceNumber,
+        description: e.description,
+        debit: e.debit,
+        credit: e.credit,
+        balance: e.balance,
+      }));
+
+    // Include invoiced open orders if ledger hasn't been populated yet
+    if (rows.length === 0 && summary && summary.openOrders.length > 0) {
+      let running = 0;
+      for (const ord of summary.openOrders) {
+        running += ord.totalAmount;
+        rows.push({
+          date: ord.orderDate,
+          reference: ord.orderNumber,
+          description: `Open Sales Order (${ord.ageDays} days outstanding)`,
+          debit: ord.totalAmount,
+          credit: 0,
+          balance: running,
+        });
+      }
+    }
+
+    handleOpenPrintDocument({
+      kind: 'ar_soa',
+      data: {
+        customerName: customer.fullName,
+        asOfDate: new Date().toISOString().slice(0, 10),
+        branchLabel: BRANCHES[customer.assignedBranchId || selectedBranch].name,
+        rows,
+        totalDue: summary?.outstandingArBalance ?? 0,
+      },
+    });
+  };
+
+  const handlePrintCollectionReport = (params: {
+    title: string;
+    agentName: string;
+    dateRangeLabel: string;
+    collections: AgentCollectionRecord[];
+  }) => {
+    handleOpenPrintDocument({
+      kind: 'agent_collection_report',
+      data: {
+        reportTitle: params.title,
+        agentName: params.agentName,
+        territory: currentMemberRecord?.territory,
+        branchId: selectedBranch,
+        dateRangeLabel: params.dateRangeLabel,
+        collections: params.collections,
+      },
+    });
+  };
+
+  const handlePrintRemittanceSlip = (
+    remittance: AgentRemittanceBatch,
+    batchCollections: AgentCollectionRecord[]
+  ) => {
+    handleOpenPrintDocument(
+      {
+        kind: 'agent_remittance_slip',
+        data: {
+          remittance,
+          collections: batchCollections,
+        },
+      },
+      () => {
+        void incrementAgentRemittancePrintCountInFirestore(
+          remittance.id,
+          (remittance.printCount || 0) + 1
+        );
+      }
+    );
+  };
+
   // --- Gate 1: Auth Initialization Loading ---
   if (!isAuthResolved) {
     return (
@@ -1162,84 +1581,16 @@ export default function App() {
     );
   }
 
-  // --- Gate 2: Enterprise Google Sign-In ---
+  // --- Gate 2: Enterprise Google Sign-In & Staff Registration Portal ---
   if (!authUser) {
     return (
       <>
-        <div className="min-h-screen bg-gradient-to-br from-slate-900 via-[#002b66] to-slate-900 flex items-center justify-center p-4">
-          <div className="max-w-lg w-full bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="p-8 space-y-6">
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#002b66] to-blue-600 flex items-center justify-center text-white shadow-md">
-                    <Building2 className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <div className="font-display text-lg font-extrabold text-slate-900 tracking-tight">
-                      PRIME CHOICE
-                    </div>
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                      Marketing Corporation
-                    </div>
-                  </div>
-                </div>
-                <PWAInstallButton variant="hero" />
-              </div>
-
-              <div className="space-y-2">
-                <h1 className="font-display text-2xl font-bold text-slate-900">
-                  Order-to-Cash, Inventory &amp; Accounting ERP
-                </h1>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Sign in with your Google or Google Workspace account to access Davao Main (<code className="text-xs font-mono">WH-DVO-01</code>), GenSan (<code className="text-xs font-mono">WH-GES-02</code>), Inventory IN/OUT control, double-entry AR/AP Accounting, Gmail PO intake, Metrobank check clearing, and Cloud Firestore sync.
-                </p>
-              </div>
-
-              {authError && (
-                <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-                  <span>{authError}</span>
-                </div>
-              )}
-
-              <button
-                type="button"
-                disabled={isSigningIn}
-                onClick={() => {
-                  void handleSignIn();
-                }}
-                className="w-full py-3.5 px-5 bg-[#002b66] hover:bg-[#003882] disabled:bg-slate-400 text-white rounded-2xl font-bold text-sm shadow-lg transition-all flex items-center justify-center gap-2.5 cursor-pointer"
-              >
-                {isSigningIn ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Authenticating with Google...</span>
-                  </>
-                ) : (
-                  <>
-                    <LogIn className="w-4 h-4" />
-                    <span>Sign in with Google Workspace</span>
-                  </>
-                )}
-              </button>
-
-              <div className="grid grid-cols-3 gap-2 pt-2 text-[11px] text-slate-500 text-center border-t border-slate-100">
-                <div className="p-2 rounded-xl bg-slate-50">
-                  <strong className="block text-slate-800">Cloud Firestore</strong>
-                  Real-time Sync
-                </div>
-                <div className="p-2 rounded-xl bg-slate-50">
-                  <strong className="block text-slate-800">Offline PWA</strong>
-                  Installable App
-                </div>
-                <div className="p-2 rounded-xl bg-slate-50">
-                  <strong className="block text-slate-800">Zero-Trust</strong>
-                  BIR 2307 &amp; RBAC
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <AuthPortalScreen
+          mode="auth"
+          authError={authError}
+          isSigningIn={isSigningIn}
+          onSignInWithGoogle={handleSignIn}
+        />
         <OfflineIndicator />
       </>
     );
@@ -1262,100 +1613,26 @@ export default function App() {
     );
   }
 
-  // --- Gate 4: Access Pending or Initialization Error ---
+  // --- Gate 4: Self-Service Staff Registration & Approval Status ---
   if (!workspaceAccess?.isMember) {
-    const isBootstrapError = Boolean(authError && !workspaceAccess);
     return (
       <>
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-          <div className="max-w-lg w-full bg-white rounded-3xl border border-slate-200 shadow-xl p-8 space-y-5">
-            <div
-              className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${
-                isBootstrapError
-                  ? 'bg-rose-50 border-rose-200 text-rose-600'
-                  : 'bg-amber-50 border-amber-200 text-amber-600'
-              }`}
-            >
-              {isBootstrapError ? (
-                <AlertCircle className="w-6 h-6" />
-              ) : (
-                <ShieldCheck className="w-6 h-6" />
-              )}
-            </div>
-
-            <div className="space-y-2">
-              <h1 className="font-display text-xl font-bold text-slate-900">
-                {isBootstrapError
-                  ? 'Unable to Connect to Workspace'
-                  : 'Workspace Access Pending Approval'}
-              </h1>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                {isBootstrapError ? (
-                  <>
-                    Signed in as <strong>{authUser.email}</strong>, but Cloud Firestore could not initialize your workspace profile. Please retry or sign out and sign back in.
-                  </>
-                ) : (
-                  <>
-                    Signed in as <strong>{authUser.email}</strong>. To protect Prime Choice Marketing Corporation financial records, an administrator (<span className="font-mono">{BOOTSTRAP_ADMIN_EMAIL}</span>) must authorize your User UID in <strong>Team Access</strong>.
-                  </>
-                )}
-              </p>
-            </div>
-
-            {authError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 break-words">
-                {authError}
-              </div>
-            )}
-
-            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                Your Firebase User UID
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <code className="text-xs font-mono font-bold text-slate-900 break-all">
-                  {authUser.uid}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(authUser.uid);
-                    setCopiedUid(true);
-                    window.setTimeout(() => setCopiedUid(false), 2000);
-                  }}
-                  className="px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>{copiedUid ? 'Copied' : 'Copy UID'}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  void runBootstrap(authUser);
-                }}
-                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl inline-flex items-center gap-2 cursor-pointer"
-              >
-                <RefreshCw className="w-4 h-4" />
-                <span>{isBootstrapError ? 'Retry Connection' : 'Check Access Again'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  void handleSignOut();
-                }}
-                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center gap-2 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Sign Out</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <AuthPortalScreen
+          mode="onboarding"
+          authUser={authUser}
+          authError={authError}
+          isSigningIn={isSigningIn}
+          isSuspended={workspaceAccess?.isSuspended}
+          ownAccessRequest={ownAccessRequest}
+          onSignInWithGoogle={handleSignIn}
+          onSubmitAccessRequest={handleSubmitAccessRequest}
+          onRefreshMembership={() => runBootstrap(authUser)}
+          onSignOut={handleSignOut}
+          onCopyUid={(uid) => {
+            void navigator.clipboard?.writeText(uid);
+            showToast('Firebase User UID copied to clipboard.');
+          }}
+        />
         <OfflineIndicator />
       </>
     );
@@ -1391,12 +1668,18 @@ export default function App() {
           setActiveTab('inventory');
           setInventoryScannerSignal((n) => n + 1);
         }}
+        onOpenRecordCollection={() => {
+          setCollectionPreselectedCustomerId(null);
+          setIsCollectionModalOpen(true);
+        }}
         customerCount={customers.length}
         undepositedCheckCount={undepositedCount}
         salesOrderCount={salesOrders.length}
         inventoryAlertCount={inventoryAlertCount}
         openApBillCount={openApBillCount}
         pendingSettlementCount={pendingSettlementCount}
+        pendingRemittanceCount={pendingRemittanceCount}
+        pendingAccessRequestCount={pendingAccessRequestCount}
         queuedBotJobsCount={queuedBotJobsCount}
         selectedBranch={selectedBranch}
         onSelectBranch={(b) => {
@@ -1409,7 +1692,7 @@ export default function App() {
         userEmail={authUser.email || undefined}
         connectedMailboxEmail={activeIntakeMailboxEmail}
         onOpenTeamAccess={() => {
-          setTeamModalInitialTab('members');
+          setTeamModalInitialTab(pendingAccessRequestCount > 0 ? 'requests' : 'members');
           setIsTeamAccessModalOpen(true);
         }}
         onSignOut={() => {
@@ -1443,8 +1726,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Workspace Hero Header (Inventory & Accounting render their own dedicated headers) */}
-        {activeTab !== 'inventory' && activeTab !== 'accounting' && (
+        {/* Workspace Hero Header (Inventory, Accounting & Agent Portal render their own dedicated headers) */}
+        {activeTab !== 'inventory' && activeTab !== 'accounting' && activeTab !== 'agent_portal' && (
         <div className="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs">
           <div>
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-600 mb-1">
@@ -1727,6 +2010,56 @@ export default function App() {
             onOpenManualModal={() => setIsManualModalOpen(true)}
             onExportCsv={handleExportCsv}
             onExportJson={handleExportJson}
+            workspaceMembers={workspaceMembers}
+            customerArMap={customerArMap}
+            canManageAssignments={canManageAssignments}
+            canDeleteCustomers={canDeleteCustomers}
+            onQuickAssignAgent={(customer, agentUid) => {
+              void handleQuickAssignAgent(customer, agentUid);
+            }}
+            onOpenAgentPortal={(agentUid) => {
+              setAgentPortalFilterUid(agentUid);
+              setAgentPortalSubTab(agentUid ? 'portfolio' : 'assignments');
+              setActiveTab('agent_portal');
+            }}
+            onRecordCollectionForCustomer={(customer) => {
+              setCollectionPreselectedCustomerId(customer.id);
+              setIsCollectionModalOpen(true);
+            }}
+          />
+        )}
+
+        {activeTab === 'agent_portal' && (
+          <AgentPortalView
+            customers={customers}
+            customerArSummaries={customerArSummaries}
+            customerArMap={customerArMap}
+            agentCollections={agentCollections}
+            agentRemittances={agentRemittances}
+            workspaceMembers={workspaceMembers}
+            currentUserUid={authUser.uid}
+            currentUserName={currentUserName}
+            currentUserRole={effectiveRole}
+            isBootstrapAdmin={workspaceAccess.isBootstrapAdmin}
+            activeBranchId={selectedBranch}
+            initialSubTab={agentPortalSubTab}
+            initialAgentFilterUid={agentPortalFilterUid}
+            onSelectCustomer={(c) => setSelectedCustomer(c)}
+            onPrintCustomerSoa={handlePrintCustomerSoa}
+            onOpenRecordCollection={(customerId) => {
+              setCollectionPreselectedCustomerId(customerId || null);
+              setIsCollectionModalOpen(true);
+            }}
+            onOpenSubmitRemittance={(agentUid) => {
+              setRemittanceTargetAgentUid(agentUid || authUser.uid);
+              setIsRemittanceModalOpen(true);
+            }}
+            onBulkAssignCustomers={handleBulkAssignCustomers}
+            onQuickAssignAgent={handleQuickAssignAgent}
+            onVerifyRemittance={handleVerifyAgentRemittance}
+            onFlagRemittanceDiscrepancy={handleFlagRemittanceDiscrepancy}
+            onPrintCollectionReport={handlePrintCollectionReport}
+            onPrintRemittanceSlip={handlePrintRemittanceSlip}
           />
         )}
 
@@ -2034,6 +2367,21 @@ export default function App() {
         onOpenDocumentPreview={(dataUrl, fileName) =>
           setPreviewDoc({ dataUrl, fileName })
         }
+        workspaceMembers={workspaceMembers}
+        customerArSummary={selectedCustomer ? customerArMap[selectedCustomer.id] : undefined}
+        customerLedger={selectedCustomerLedger}
+        canManageAssignments={canManageAssignments}
+        isAgentOnlyEditor={Boolean(
+          selectedCustomer &&
+            !workspaceAccess.isBootstrapAdmin &&
+            effectiveRole === 'agent' &&
+            selectedCustomer.assignedAgentUid === authUser.uid
+        )}
+        onRecordCollectionForCustomer={(customer) => {
+          setCollectionPreselectedCustomerId(customer.id);
+          setIsCollectionModalOpen(true);
+        }}
+        onPrintCustomerSoa={handlePrintCustomerSoa}
       />
 
       {/* Quick Manual Customer Record Modal */}
@@ -2043,6 +2391,54 @@ export default function App() {
         onSave={(rec) => {
           void handleManualSave(rec);
         }}
+        workspaceMembers={workspaceMembers}
+        defaultAgentUid={effectiveRole === 'agent' ? authUser.uid : ''}
+      />
+
+      {/* Sales Agent Field Payment Collection Modal */}
+      <AgentCollectionModal
+        isOpen={isCollectionModalOpen}
+        onClose={() => {
+          setIsCollectionModalOpen(false);
+          setCollectionPreselectedCustomerId(null);
+        }}
+        customers={customers}
+        customerArMap={customerArMap}
+        existingCollections={agentCollections}
+        workspaceMembers={workspaceMembers}
+        currentAgentUid={authUser.uid}
+        currentAgentName={currentUserName}
+        currentTerritory={currentMemberRecord?.territory}
+        activeBranchId={selectedBranch}
+        canChooseAgent={canManageAssignments}
+        preselectedCustomerId={collectionPreselectedCustomerId}
+        onSubmit={handleCreateAgentCollection}
+      />
+
+      {/* Sales Agent Remittance & PHP Cash Denomination Handover Modal */}
+      <AgentRemittanceModal
+        isOpen={isRemittanceModalOpen}
+        onClose={() => {
+          setIsRemittanceModalOpen(false);
+          setRemittanceTargetAgentUid(null);
+        }}
+        unremittedCollections={agentCollections.filter(
+          (c) =>
+            c.status === 'collected' &&
+            c.agentUid === (remittanceTargetAgentUid || authUser.uid)
+        )}
+        existingRemittances={agentRemittances}
+        agentUid={remittanceTargetAgentUid || authUser.uid}
+        agentName={
+          workspaceMembers.find((m) => m.uid === (remittanceTargetAgentUid || authUser.uid))
+            ?.displayName || currentUserName
+        }
+        territory={
+          workspaceMembers.find((m) => m.uid === (remittanceTargetAgentUid || authUser.uid))
+            ?.territory || currentMemberRecord?.territory
+        }
+        branchId={selectedBranch}
+        onSubmit={handleSubmitAgentRemittance}
       />
 
       {/* Full-size High-Res Document Previewer Modal */}
@@ -2053,7 +2449,7 @@ export default function App() {
         fileName={previewDoc?.fileName || ''}
       />
 
-      {/* Team Access & Governance Control Modal (Bootstrap Admin Only) */}
+      {/* Team Access, Pending Registrations, Role Permissions & Governance Control Modal (Bootstrap Admin Only) */}
       {workspaceAccess.isBootstrapAdmin && (
         <TeamAccessModal
           isOpen={isTeamAccessModalOpen}
@@ -2063,6 +2459,15 @@ export default function App() {
           governanceConfig={governanceConfig}
           onSaveGovernanceConfig={handleSaveGovernanceConfig}
           initialTab={teamModalInitialTab}
+          accessRequests={accessRequests}
+          workspaceMembers={workspaceMembers}
+          assignedCustomerCountsByUid={assignedCustomerCountsByUid}
+          onOpenAgentAssignments={(agentUid) => {
+            setIsTeamAccessModalOpen(false);
+            setAgentPortalFilterUid(agentUid);
+            setAgentPortalSubTab('assignments');
+            setActiveTab('agent_portal');
+          }}
         />
       )}
 

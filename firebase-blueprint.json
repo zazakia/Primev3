@@ -63,6 +63,9 @@
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "role": { "type": "string", "enum": ["executive", "manager", "encoder", "cashier", "accountant", "agent", "admin"] },
         "branchId": { "type": "string", "enum": ["davao_main", "gensan"] },
+        "territory": { "type": "string", "maxLength": 120 },
+        "employeeCode": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
         "addedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -163,6 +166,12 @@
         "confidenceScore": { "type": "number" },
         "documentSummary": { "type": "string", "maxLength": 1000 },
         "sourceDocument": { "type": "object" },
+        "assignedAgentUid": { "type": "string", "maxLength": 128 },
+        "assignedAgentName": { "type": "string", "maxLength": 120 },
+        "assignedTerritory": { "type": "string", "maxLength": 120 },
+        "assignedBranchId": { "type": "string", "enum": ["davao_main", "gensan"] },
+        "collectionFrequency": { "type": "string", "enum": ["weekly", "biweekly", "monthly", "per_invoice"] },
+        "assignedAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -702,6 +711,115 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "ownerUid", "periodKey", "label", "status", "createdAt", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Self-service staff onboarding request awaiting administrator role and branch approval.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "applicantEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "requestedRole": { "type": "string", "enum": ["executive", "manager", "encoder", "cashier", "accountant", "agent", "admin"] },
+        "requestedBranchId": { "type": "string", "enum": ["davao_main", "gensan"] },
+        "requestedTerritory": { "type": "string", "maxLength": 120 },
+        "employeeCode": { "type": "string", "maxLength": 40 },
+        "phoneNumber": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 120 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "approvedRole": { "type": "string", "enum": ["executive", "manager", "encoder", "cashier", "accountant", "agent", "admin"] },
+        "approvedBranchId": { "type": "string", "enum": ["davao_main", "gensan"] },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "uid", "displayName", "applicantEmail", "requestedRole", "requestedBranchId", "status", "createdAt", "updatedAt"]
+    },
+    "AgentCollection": {
+      "title": "AgentCollection",
+      "description": "Field sales agent provisional receipt payment collection linked to customer AR and check custody.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "receiptNumber": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "agentUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "territory": { "type": "string", "maxLength": 120 },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "branchId": { "type": "string", "enum": ["davao_main", "gensan"] },
+        "collectionDate": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "paymentMethod": { "type": "string", "enum": ["cash", "check", "bank_transfer", "ewallet"] },
+        "amountCollected": { "type": "number" },
+        "withholdingTaxAmount": { "type": "number" },
+        "totalArCredit": { "type": "number" },
+        "bankName": { "type": "string", "maxLength": 160 },
+        "checkNumber": { "type": "string", "maxLength": 64 },
+        "checkDate": { "type": "string", "maxLength": 40 },
+        "referenceNumber": { "type": "string", "maxLength": 120 },
+        "linkedCheckId": { "type": "string", "maxLength": 128 },
+        "linkedSalesOrderIds": { "type": "array", "description": "Bounded up to 30 linked sales order IDs." },
+        "linkedOrderNumbers": { "type": "array", "description": "Bounded up to 30 linked order numbers." },
+        "bir2307CertificateNumber": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["collected", "remitted", "verified_posted", "disputed", "voided"] },
+        "remittanceId": { "type": "string", "maxLength": 128 },
+        "remittanceNumber": { "type": "string", "maxLength": 64 },
+        "linkedLedgerEntryId": { "type": "string", "maxLength": 128 },
+        "linkedJournalEntryId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "verifiedBy": { "type": "string", "maxLength": 160 },
+        "verifiedAt": { "type": "string", "maxLength": 64 },
+        "printCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "receiptNumber", "agentUid", "agentName", "customerId", "customerName", "branchId", "collectionDate", "paymentMethod", "amountCollected", "withholdingTaxAmount", "totalArCredit", "status", "printCount", "createdAt", "updatedAt"]
+    },
+    "AgentRemittance": {
+      "title": "AgentRemittance",
+      "description": "Agent cash and check remittance handover batch with PHP denomination breakdown and cashier verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "remittanceNumber": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "agentUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "territory": { "type": "string", "maxLength": 120 },
+        "branchId": { "type": "string", "enum": ["davao_main", "gensan"] },
+        "remittanceDate": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "handoverMethod": { "type": "string", "enum": ["cashier_desk", "branch_vault", "bank_deposit"] },
+        "collectionIds": { "type": "array", "description": "Bounded up to 100 remitted collection IDs." },
+        "collectionCount": { "type": "number" },
+        "totalCashAmount": { "type": "number" },
+        "totalCheckAmount": { "type": "number" },
+        "totalTransferAmount": { "type": "number" },
+        "totalWithholdingTax": { "type": "number" },
+        "totalRemittedAmount": { "type": "number" },
+        "denominations": { "type": "array", "description": "Bounded up to 12 PHP denomination tally rows." },
+        "bankDepositReference": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["submitted", "verified_received", "discrepancy_flagged", "cancelled"] },
+        "cashierReceiptNumber": { "type": "string", "maxLength": 64 },
+        "verifiedBy": { "type": "string", "maxLength": 160 },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedAt": { "type": "string", "maxLength": 64 },
+        "discrepancyAmount": { "type": "number" },
+        "discrepancyNotes": { "type": "string", "maxLength": 500 },
+        "linkedJournalEntryId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "printCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "remittanceNumber", "agentUid", "agentName", "branchId", "remittanceDate", "handoverMethod", "collectionIds", "collectionCount", "totalCashAmount", "totalCheckAmount", "totalTransferAmount", "totalWithholdingTax", "totalRemittedAmount", "status", "printCount", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -800,6 +918,18 @@
     "/workspaces/{workspaceId}/accountingPeriods/{periodId}": {
       "schema": { "$ref": "#/entities/AccountingPeriod" },
       "description": "Monthly fiscal period-close locks (open, soft_closed, locked)."
+    },
+    "/workspaces/{workspaceId}/accessRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Self-service staff access and role registration requests."
+    },
+    "/workspaces/{workspaceId}/agentCollections/{collectionId}": {
+      "schema": { "$ref": "#/entities/AgentCollection" },
+      "description": "Field agent payment collection provisional receipts linked to customer AR."
+    },
+    "/workspaces/{workspaceId}/agentRemittances/{remittanceId}": {
+      "schema": { "$ref": "#/entities/AgentRemittance" },
+      "description": "Agent cash and check remittance handover batches verified by Cashier/Accounting."
     }
   }
 }

@@ -20,6 +20,12 @@ import {
 } from '../types/accounting';
 import { numberToWordsPHP } from './checkStorage';
 import { fromCentavos } from './inventoryEngine';
+import {
+  AgentCollectionRecord,
+  AgentRemittanceBatch,
+  HANDOVER_METHOD_LABELS,
+  PAYMENT_METHOD_LABELS,
+} from '../types/agentPortal';
 
 export type PrintPaperSize = 'a4' | 'a5';
 
@@ -81,6 +87,24 @@ export type PrintableDocumentPayload =
           runningQty: number;
           runningValue: number;
         }>;
+      };
+    }
+  | {
+      kind: 'agent_collection_report';
+      data: {
+        reportTitle: string;
+        agentName: string;
+        territory?: string;
+        branchId: BranchId;
+        dateRangeLabel: string;
+        collections: AgentCollectionRecord[];
+      };
+    }
+  | {
+      kind: 'agent_remittance_slip';
+      data: {
+        remittance: AgentRemittanceBatch;
+        collections: AgentCollectionRecord[];
       };
     };
 
@@ -647,6 +671,165 @@ export function generatePrintableDocumentHtml(
         </tbody>
       </table>
     `;
+  } else if (payload.kind === 'agent_collection_report') {
+    const rep = payload.data;
+    title = `${rep.reportTitle} - ${rep.agentName}`;
+    const totalCash = rep.collections
+      .filter((c) => c.paymentMethod === 'cash')
+      .reduce((s, c) => s + c.amountCollected, 0);
+    const totalCheck = rep.collections
+      .filter((c) => c.paymentMethod === 'check')
+      .reduce((s, c) => s + c.amountCollected, 0);
+    const totalOther = rep.collections
+      .filter((c) => c.paymentMethod === 'bank_transfer' || c.paymentMethod === 'ewallet')
+      .reduce((s, c) => s + c.amountCollected, 0);
+    const totalWht = rep.collections.reduce((s, c) => s + c.withholdingTaxAmount, 0);
+    const grandCollected = totalCash + totalCheck + totalOther;
+
+    const rowsHtml = rep.collections
+      .map(
+        (c) => `
+      <tr>
+        <td class="mono"><strong>${escapePrintHtml(c.receiptNumber)}</strong></td>
+        <td class="mono">${escapePrintHtml(c.collectionDate)}</td>
+        <td><strong>${escapePrintHtml(c.customerName)}</strong></td>
+        <td>${escapePrintHtml(PAYMENT_METHOD_LABELS[c.paymentMethod])}${
+          c.checkNumber
+            ? `<div style="color:#64748b;font-size:9px;">${escapePrintHtml(c.bankName || '')} #${escapePrintHtml(c.checkNumber)}</div>`
+            : c.referenceNumber
+              ? `<div style="color:#64748b;font-size:9px;">Ref: ${escapePrintHtml(c.referenceNumber)}</div>`
+              : ''
+        }</td>
+        <td class="num">${formatPhp(c.amountCollected)}</td>
+        <td class="num">${c.withholdingTaxAmount > 0 ? formatPhp(c.withholdingTaxAmount) : '—'}</td>
+        <td class="mono">${escapePrintHtml(c.status.replace('_', ' ').toUpperCase())}</td>
+      </tr>`
+      )
+      .join('');
+
+    bodyContent = `
+      ${renderHeader(rep.branchId, rep.reportTitle.toUpperCase(), rep.dateRangeLabel, 0, paperSize)}
+      <div class="meta-grid">
+        <div><div class="meta-label">Field Sales Agent</div><div class="meta-val">${escapePrintHtml(rep.agentName)}</div></div>
+        <div><div class="meta-label">Assigned Territory</div><div class="meta-val">${escapePrintHtml(rep.territory || 'All Territories')}</div></div>
+        <div><div class="meta-label">Receipts Included</div><div class="meta-val">${rep.collections.length} Provisional Receipt(s)</div></div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Receipt #</th>
+            <th>Date</th>
+            <th>Customer Account</th>
+            <th>Method / Reference</th>
+            <th class="num">Amount Collected</th>
+            <th class="num">BIR 2307</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml || '<tr><td colspan="7" style="text-align:center;color:#64748b;padding:12px;">No payment collections in selected range.</td></tr>'}
+          <tr style="background:#f8fafc;font-weight:700;">
+            <td colspan="4">TOTALS (Cash ${formatPhp(totalCash)} · Checks ${formatPhp(totalCheck)} · Transfer/E-Wallet ${formatPhp(totalOther)})</td>
+            <td class="num">${formatPhp(grandCollected)}</td>
+            <td class="num">${formatPhp(totalWht)}</td>
+            <td class="mono">AR ${formatPhp(grandCollected + totalWht)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="signatures">
+        <div class="sig-box"><div class="sig-line">Prepared by Field Agent (${escapePrintHtml(rep.agentName)})</div></div>
+        <div class="sig-box"><div class="sig-line">Checked by Branch Cashier</div></div>
+        <div class="sig-box"><div class="sig-line">Noted by AR / Accounting</div></div>
+      </div>
+    `;
+  } else if (payload.kind === 'agent_remittance_slip') {
+    const { remittance, collections } = payload.data;
+    title = `Remittance Turn-Over Slip - ${remittance.remittanceNumber}`;
+    const denomRows = (remittance.denominations || [])
+      .filter((d) => d.count > 0)
+      .map(
+        (d) => `
+      <tr>
+        <td class="mono">₱${d.denomination.toLocaleString('en-PH')}</td>
+        <td class="num">${d.count.toLocaleString('en-PH')}</td>
+        <td class="num"><strong>${formatPhp(d.subtotal)}</strong></td>
+      </tr>`
+      )
+      .join('');
+
+    const itemRows = collections
+      .map(
+        (c) => `
+      <tr>
+        <td class="mono"><strong>${escapePrintHtml(c.receiptNumber)}</strong></td>
+        <td>${escapePrintHtml(c.customerName)}</td>
+        <td>${escapePrintHtml(PAYMENT_METHOD_LABELS[c.paymentMethod])}${
+          c.checkNumber ? ` · #${escapePrintHtml(c.checkNumber)}` : ''
+        }</td>
+        <td class="num">${formatPhp(c.amountCollected)}</td>
+        <td class="num">${c.withholdingTaxAmount > 0 ? formatPhp(c.withholdingTaxAmount) : '—'}</td>
+      </tr>`
+      )
+      .join('');
+
+    bodyContent = `
+      ${renderHeader(
+        remittance.branchId,
+        'AGENT REMITTANCE TURN-OVER SLIP',
+        remittance.remittanceNumber,
+        remittance.printCount,
+        paperSize
+      )}
+      <div class="meta-grid">
+        <div><div class="meta-label">Remitting Agent</div><div class="meta-val">${escapePrintHtml(remittance.agentName)}${
+          remittance.territory ? ` · ${escapePrintHtml(remittance.territory)}` : ''
+        }</div></div>
+        <div><div class="meta-label">Remittance Date &amp; Handover</div><div class="meta-val">${escapePrintHtml(remittance.remittanceDate)} · ${escapePrintHtml(HANDOVER_METHOD_LABELS[remittance.handoverMethod])}</div></div>
+        <div><div class="meta-label">Status / Cashier Ref</div><div class="meta-val">${escapePrintHtml(remittance.status.replace('_', ' ').toUpperCase())}${
+          remittance.cashierReceiptNumber ? ` · ${escapePrintHtml(remittance.cashierReceiptNumber)}` : ''
+        }</div></div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Receipt #</th>
+            <th>Customer Account</th>
+            <th>Method / Check #</th>
+            <th class="num">Amount Remitted</th>
+            <th class="num">BIR 2307</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${itemRows}
+          <tr style="background:#f8fafc;font-weight:700;">
+            <td colspan="3">TOTAL REMITTED (${remittance.collectionCount} Receipts) — ${escapePrintHtml(numberToWordsPHP(remittance.totalRemittedAmount))}</td>
+            <td class="num">${formatPhp(remittance.totalRemittedAmount)}</td>
+            <td class="num">${formatPhp(remittance.totalWithholdingTax)}</td>
+          </tr>
+        </tbody>
+      </table>
+      ${
+        denomRows
+          ? `<div style="margin-top:10px;">
+              <div class="meta-label" style="margin-bottom:4px;">PHP Cash Denomination Tally</div>
+              <table>
+                <thead><tr><th>Bill / Coin</th><th class="num">Pieces</th><th class="num">Subtotal</th></tr></thead>
+                <tbody>${denomRows}</tbody>
+              </table>
+            </div>`
+          : ''
+      }
+      <div class="meta-grid" style="margin-top:10px;">
+        <div><div class="meta-label">Cash Turned Over</div><div class="meta-val">${formatPhp(remittance.totalCashAmount)}</div></div>
+        <div><div class="meta-label">Checks Turned Over</div><div class="meta-val">${formatPhp(remittance.totalCheckAmount)}</div></div>
+        <div><div class="meta-label">Bank Transfer / E-Wallet</div><div class="meta-val">${formatPhp(remittance.totalTransferAmount)}</div></div>
+      </div>
+      <div class="signatures">
+        <div class="sig-box"><div class="sig-line">Turned Over By (${escapePrintHtml(remittance.agentName)})</div></div>
+        <div class="sig-box"><div class="sig-line">Counted &amp; Verified By (${escapePrintHtml(remittance.verifiedBy || 'Branch Cashier')})</div></div>
+        <div class="sig-box"><div class="sig-line">Posted to GL / AR By (Accountant)</div></div>
+      </div>
+    `;
   }
 
   return `<!DOCTYPE html>
@@ -823,6 +1006,40 @@ export function downloadPrintableDocumentPdf(
         `${qtyDelta} | Bal ${r.runningQty} | ${formatPhp(r.runningValue)}`
       );
     }
+  } else if (payload.kind === 'agent_collection_report') {
+    const rep = payload.data;
+    fileName = `CollectionReport-${rep.agentName.replace(/[^a-zA-Z0-9]/g, '_')}-${paperSize}.pdf`;
+    line(rep.reportTitle.toUpperCase(), rep.dateRangeLabel, true, isA5 ? 9.5 : 11);
+    line(`Agent: ${rep.agentName}`, `Territory: ${rep.territory || 'All'}`);
+    y += 2;
+    for (const c of rep.collections) {
+      line(
+        `${c.receiptNumber} | ${c.collectionDate} | ${c.customerName.slice(0, 30)}`,
+        `${PAYMENT_METHOD_LABELS[c.paymentMethod]} | ${formatPhp(c.amountCollected)}`
+      );
+    }
+    const grand = rep.collections.reduce((s, c) => s + c.amountCollected, 0);
+    const wht = rep.collections.reduce((s, c) => s + c.withholdingTaxAmount, 0);
+    y += 2;
+    line('TOTAL COLLECTED / BIR 2307', `${formatPhp(grand)} / WHT ${formatPhp(wht)}`, true);
+  } else if (payload.kind === 'agent_remittance_slip') {
+    const { remittance, collections } = payload.data;
+    fileName = `${remittance.remittanceNumber}-${paperSize}.pdf`;
+    line('AGENT REMITTANCE TURN-OVER SLIP', remittance.remittanceNumber, true, isA5 ? 9.5 : 11);
+    line(`Agent: ${remittance.agentName}`, `Date: ${remittance.remittanceDate}`);
+    line(`Handover: ${HANDOVER_METHOD_LABELS[remittance.handoverMethod]}`, `Status: ${remittance.status.toUpperCase()}`);
+    y += 2;
+    for (const c of collections) {
+      line(
+        `${c.receiptNumber} | ${c.customerName.slice(0, 32)}`,
+        `${PAYMENT_METHOD_LABELS[c.paymentMethod]} | ${formatPhp(c.amountCollected)}`
+      );
+    }
+    y += 2;
+    line('Cash / Checks / Transfers', `${formatPhp(remittance.totalCashAmount)} / ${formatPhp(remittance.totalCheckAmount)} / ${formatPhp(remittance.totalTransferAmount)}`);
+    line('TOTAL REMITTED AMOUNT', formatPhp(remittance.totalRemittedAmount), true);
+    y += 5;
+    line(`Agent: ${remittance.agentName}  |  Verified: ${remittance.verifiedBy || '____________'}`);
   }
 
   pdf.save(fileName);

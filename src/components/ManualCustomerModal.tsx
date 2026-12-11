@@ -1,17 +1,23 @@
-import React, { useState } from 'react';
-import { X, User, Plus, Trash2, ShieldCheck } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { X, User, Plus, Trash2, ShieldCheck, UserCheck } from 'lucide-react';
 import { CustomerContractPrice, CustomerRecord } from '../types/customer';
+import { BranchId } from '../types/branchesAndRoles';
+import { WorkspaceMemberRecord } from '../services/firestoreErpService';
 
 interface ManualCustomerModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (data: Omit<CustomerRecord, 'id' | 'createdAt' | 'updatedAt'>) => void;
+  workspaceMembers?: WorkspaceMemberRecord[];
+  defaultAgentUid?: string;
 }
 
 export const ManualCustomerModal: React.FC<ManualCustomerModalProps> = ({
   isOpen,
   onClose,
   onSave,
+  workspaceMembers = [],
+  defaultAgentUid = '',
 }) => {
   const [fullName, setFullName] = useState<string>('');
   const [email, setEmail] = useState<string>('');
@@ -27,7 +33,25 @@ export const ManualCustomerModal: React.FC<ManualCustomerModalProps> = ({
   const [creditLimitInput, setCreditLimitInput] = useState<string>('');
   const [authorizedDomainsText, setAuthorizedDomainsText] = useState<string>('');
   const [contractPrices, setContractPrices] = useState<CustomerContractPrice[]>([]);
+  const [assignedAgentUid, setAssignedAgentUid] = useState<string>(defaultAgentUid);
+  const [assignedTerritory, setAssignedTerritory] = useState<string>('');
+  const [assignedBranchId, setAssignedBranchId] = useState<BranchId | ''>('');
+  const [collectionFrequency, setCollectionFrequency] = useState<
+    'weekly' | 'biweekly' | 'monthly' | 'per_invoice' | ''
+  >('');
   const [error, setError] = useState<string>('');
+
+  const assignableMembers = useMemo(
+    () =>
+      workspaceMembers
+        .filter((m) => m.status !== 'suspended')
+        .sort((a, b) => {
+          if (a.role === 'agent' && b.role !== 'agent') return -1;
+          if (a.role !== 'agent' && b.role === 'agent') return 1;
+          return a.displayName.localeCompare(b.displayName);
+        }),
+    [workspaceMembers]
+  );
 
   if (!isOpen) return null;
 
@@ -52,6 +76,10 @@ export const ManualCustomerModal: React.FC<ManualCustomerModalProps> = ({
       }))
       .filter((cp) => cp.sku.length > 0 && cp.contractPrice > 0);
 
+    const pickedAgent = assignedAgentUid
+      ? assignableMembers.find((m) => m.uid === assignedAgentUid)
+      : undefined;
+
     onSave({
       fullName: fullName.trim(),
       email: email.trim(),
@@ -67,6 +95,12 @@ export const ManualCustomerModal: React.FC<ManualCustomerModalProps> = ({
       creditLimit: Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : undefined,
       authorizedDomains: parsedDomains.length > 0 ? parsedDomains : undefined,
       contractPrices: cleanedPrices.length > 0 ? cleanedPrices : undefined,
+      assignedAgentUid: assignedAgentUid || undefined,
+      assignedAgentName: pickedAgent?.displayName || undefined,
+      assignedTerritory: assignedTerritory.trim() || pickedAgent?.territory || undefined,
+      assignedBranchId: (assignedBranchId || pickedAgent?.branchId || undefined) as BranchId | undefined,
+      collectionFrequency: collectionFrequency || undefined,
+      assignedAt: assignedAgentUid ? new Date().toISOString() : undefined,
     });
 
     onClose();
@@ -219,6 +253,90 @@ export const ManualCustomerModal: React.FC<ManualCustomerModalProps> = ({
                 placeholder="10001"
                 className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg font-mono focus:border-indigo-600 focus:outline-none"
               />
+            </div>
+          </div>
+
+          {/* Sales Agent & Territory Assignment */}
+          <div className="p-3.5 bg-teal-50/70 border border-teal-200 rounded-xl space-y-3">
+            <div className="text-xs font-bold text-teal-900 flex items-center gap-1.5">
+              <UserCheck className="w-4 h-4 text-teal-600" />
+              <span>Sales Agent &amp; Route Assignment (Optional)</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  Assigned Sales Agent
+                </label>
+                <select
+                  value={assignedAgentUid}
+                  onChange={(e) => {
+                    const uid = e.target.value;
+                    setAssignedAgentUid(uid);
+                    const member = assignableMembers.find((m) => m.uid === uid);
+                    if (member?.territory && !assignedTerritory) {
+                      setAssignedTerritory(member.territory);
+                    }
+                    if (member?.branchId && !assignedBranchId) {
+                      setAssignedBranchId(member.branchId);
+                    }
+                  }}
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:border-teal-600 focus:outline-none"
+                >
+                  <option value="">Unassigned</option>
+                  {assignableMembers.map((m) => (
+                    <option key={m.uid} value={m.uid}>
+                      {m.displayName} ({m.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  Territory / Route
+                </label>
+                <input
+                  type="text"
+                  value={assignedTerritory}
+                  onChange={(e) => setAssignedTerritory(e.target.value)}
+                  placeholder="e.g. Davao Downtown / Matina"
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  Assigned Branch
+                </label>
+                <select
+                  value={assignedBranchId}
+                  onChange={(e) => setAssignedBranchId(e.target.value as BranchId | '')}
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:border-teal-600 focus:outline-none"
+                >
+                  <option value="">Default Branch</option>
+                  <option value="davao_main">Davao Main Head Office</option>
+                  <option value="gensan">General Santos City Branch</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  Collection Cadence
+                </label>
+                <select
+                  value={collectionFrequency}
+                  onChange={(e) =>
+                    setCollectionFrequency(
+                      e.target.value as 'weekly' | 'biweekly' | 'monthly' | 'per_invoice' | ''
+                    )
+                  }
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:border-teal-600 focus:outline-none"
+                >
+                  <option value="">Not specified</option>
+                  <option value="weekly">Weekly Route</option>
+                  <option value="biweekly">Bi-Weekly</option>
+                  <option value="monthly">Monthly SOA</option>
+                  <option value="per_invoice">Per Invoice Due</option>
+                </select>
+              </div>
             </div>
           </div>
 

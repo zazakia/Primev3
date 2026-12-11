@@ -148,13 +148,16 @@ service cloud.firestore {
 
     function isValidMember(data, workspaceId, memberUid) {
       return data.keys().hasAll(['uid', 'workspaceId', 'displayName', 'role', 'branchId', 'addedByUid', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'workspaceId', 'displayName', 'role', 'branchId', 'addedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'workspaceId', 'displayName', 'role', 'branchId', 'territory', 'employeeCode', 'status', 'addedByUid', 'createdAt', 'updatedAt']) &&
         data.uid == memberUid &&
         data.workspaceId == workspaceId &&
         isValidId(data.uid) &&
         isNonEmptyString(data.displayName, 120) &&
         isValidRole(data.role) &&
         isValidBranch(data.branchId) &&
+        isOptionalString(data, 'territory', 120) &&
+        isOptionalString(data, 'employeeCode', 40) &&
+        (!('status' in data) || data.status in ['active', 'suspended']) &&
         isValidId(data.addedByUid) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -235,7 +238,7 @@ service cloud.firestore {
         isValidSalesOrderControls(data);
     }
 
-    function isValidCustomerRecord(data) {
+    function isValidCustomerKeys(data) {
       let k = data.keys();
       return k.hasAll(['id', 'workspaceId', 'ownerUid', 'fullName', 'createdAt', 'updatedAt']) &&
         k.hasOnly([
@@ -243,20 +246,32 @@ service cloud.firestore {
           'streetAddress', 'city', 'stateOrProvince', 'postalCode', 'idType',
           'idNumber', 'dateOfBirth', 'notes', 'creditLimit', 'authorizedDomains',
           'contractPrices', 'confidenceScore', 'documentSummary', 'sourceDocument',
+          'assignedAgentUid', 'assignedAgentName', 'assignedTerritory',
+          'assignedBranchId', 'collectionFrequency', 'assignedAt',
           'createdAt', 'updatedAt'
-        ]) &&
+        ]);
+    }
+
+    function isValidCustomerRecord(data) {
+      return isValidCustomerKeys(data) &&
         data.id is string && data.id.size() <= 128 &&
         data.workspaceId is string && data.workspaceId.size() <= 128 &&
         data.ownerUid is string && data.ownerUid.size() <= 128 &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 200 &&
-        (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
-        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
-        (!('streetAddress' in data) || (data.streetAddress is string && data.streetAddress.size() <= 400)) &&
-        (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000)) &&
+        isOptionalString(data, 'email', 254) &&
+        isOptionalString(data, 'phone', 40) &&
+        isOptionalString(data, 'streetAddress', 400) &&
+        isOptionalString(data, 'notes', 2000) &&
         (!('creditLimit' in data) || (data.creditLimit is number && data.creditLimit >= 0)) &&
         (!('authorizedDomains' in data) || (data.authorizedDomains is list && data.authorizedDomains.size() <= 20 && (data.authorizedDomains.size() == 0 || data.authorizedDomains[0] is string))) &&
         (!('contractPrices' in data) || (data.contractPrices is list && data.contractPrices.size() <= 100 && (data.contractPrices.size() == 0 || data.contractPrices[0] is map))) &&
         (!('sourceDocument' in data) || data.sourceDocument is map) &&
+        isOptionalString(data, 'assignedAgentUid', 128) &&
+        isOptionalString(data, 'assignedAgentName', 120) &&
+        isOptionalString(data, 'assignedTerritory', 120) &&
+        (!('assignedBranchId' in data) || data.assignedBranchId in ['davao_main', 'gensan']) &&
+        (!('collectionFrequency' in data) || data.collectionFrequency in ['weekly', 'biweekly', 'monthly', 'per_invoice']) &&
+        isOptionalString(data, 'assignedAt', 64) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -904,6 +919,134 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAccessRequestKeys(data) {
+      let k = data.keys();
+      return k.hasAll([
+          'id', 'workspaceId', 'uid', 'displayName', 'applicantEmail',
+          'requestedRole', 'requestedBranchId', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        k.hasOnly([
+          'id', 'workspaceId', 'uid', 'displayName', 'applicantEmail',
+          'requestedRole', 'requestedBranchId', 'requestedTerritory',
+          'employeeCode', 'phoneNumber', 'notes', 'status',
+          'reviewedBy', 'reviewedByUid', 'reviewedAt',
+          'approvedRole', 'approvedBranchId', 'rejectionReason',
+          'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidAccessRequest(data, workspaceId, requestId) {
+      return isValidAccessRequestKeys(data) &&
+        data.id == requestId &&
+        data.uid == requestId &&
+        data.workspaceId == workspaceId &&
+        isValidId(data.uid) &&
+        isNonEmptyString(data.displayName, 120) &&
+        isNonEmptyString(data.applicantEmail, 254) &&
+        isValidRole(data.requestedRole) &&
+        isValidBranch(data.requestedBranchId) &&
+        isOptionalString(data, 'requestedTerritory', 120) &&
+        isOptionalString(data, 'employeeCode', 40) &&
+        isOptionalString(data, 'phoneNumber', 40) &&
+        isOptionalString(data, 'notes', 500) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('approvedRole' in data) || isValidRole(data.approvedRole)) &&
+        (!('approvedBranchId' in data) || isValidBranch(data.approvedBranchId)) &&
+        isOptionalString(data, 'rejectionReason', 400) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAgentCollectionKeys(data) {
+      let k = data.keys();
+      return k.hasAll([
+          'id', 'workspaceId', 'ownerUid', 'receiptNumber', 'agentUid', 'agentName',
+          'customerId', 'customerName', 'branchId', 'collectionDate', 'paymentMethod',
+          'amountCollected', 'withholdingTaxAmount', 'totalArCredit', 'status',
+          'printCount', 'createdAt', 'updatedAt'
+        ]) &&
+        k.hasOnly([
+          'id', 'workspaceId', 'ownerUid', 'receiptNumber', 'agentUid', 'agentName',
+          'territory', 'customerId', 'customerName', 'branchId', 'collectionDate',
+          'paymentMethod', 'amountCollected', 'withholdingTaxAmount', 'totalArCredit',
+          'bankName', 'checkNumber', 'checkDate', 'referenceNumber', 'linkedCheckId',
+          'linkedSalesOrderIds', 'linkedOrderNumbers', 'bir2307CertificateNumber',
+          'status', 'remittanceId', 'remittanceNumber', 'linkedLedgerEntryId',
+          'linkedJournalEntryId', 'notes', 'verifiedBy', 'verifiedAt',
+          'printCount', 'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidAgentCollection(data) {
+      return isValidAgentCollectionKeys(data) &&
+        isNonEmptyString(data.id, 128) &&
+        isNonEmptyString(data.workspaceId, 128) &&
+        isNonEmptyString(data.ownerUid, 128) &&
+        isNonEmptyString(data.receiptNumber, 64) &&
+        isNonEmptyString(data.agentUid, 128) &&
+        isNonEmptyString(data.agentName, 120) &&
+        isNonEmptyString(data.customerId, 128) &&
+        isNonEmptyString(data.customerName, 200) &&
+        isValidBranch(data.branchId) &&
+        isNonEmptyString(data.collectionDate, 20) &&
+        data.paymentMethod in ['cash', 'check', 'bank_transfer', 'ewallet'] &&
+        data.amountCollected is number && data.amountCollected > 0 &&
+        data.withholdingTaxAmount is number && data.withholdingTaxAmount >= 0 &&
+        data.totalArCredit is number && data.totalArCredit > 0 &&
+        (!('linkedSalesOrderIds' in data) || (data.linkedSalesOrderIds is list && data.linkedSalesOrderIds.size() <= 30)) &&
+        (!('linkedOrderNumbers' in data) || (data.linkedOrderNumbers is list && data.linkedOrderNumbers.size() <= 30)) &&
+        data.status in ['collected', 'remitted', 'verified_posted', 'disputed', 'voided'] &&
+        data.printCount is number && data.printCount >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAgentRemittanceKeys(data) {
+      let k = data.keys();
+      return k.hasAll([
+          'id', 'workspaceId', 'ownerUid', 'remittanceNumber', 'agentUid', 'agentName',
+          'branchId', 'remittanceDate', 'handoverMethod', 'collectionIds',
+          'collectionCount', 'totalCashAmount', 'totalCheckAmount',
+          'totalTransferAmount', 'totalWithholdingTax', 'totalRemittedAmount',
+          'status', 'printCount', 'createdAt', 'updatedAt'
+        ]) &&
+        k.hasOnly([
+          'id', 'workspaceId', 'ownerUid', 'remittanceNumber', 'agentUid', 'agentName',
+          'territory', 'branchId', 'remittanceDate', 'handoverMethod', 'collectionIds',
+          'collectionCount', 'totalCashAmount', 'totalCheckAmount',
+          'totalTransferAmount', 'totalWithholdingTax', 'totalRemittedAmount',
+          'denominations', 'bankDepositReference', 'status', 'cashierReceiptNumber',
+          'verifiedBy', 'verifiedByUid', 'verifiedAt', 'discrepancyAmount',
+          'discrepancyNotes', 'linkedJournalEntryId', 'notes', 'printCount',
+          'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidAgentRemittance(data) {
+      return isValidAgentRemittanceKeys(data) &&
+        isNonEmptyString(data.id, 128) &&
+        isNonEmptyString(data.workspaceId, 128) &&
+        isNonEmptyString(data.ownerUid, 128) &&
+        isNonEmptyString(data.remittanceNumber, 64) &&
+        isNonEmptyString(data.agentUid, 128) &&
+        isNonEmptyString(data.agentName, 120) &&
+        isValidBranch(data.branchId) &&
+        isNonEmptyString(data.remittanceDate, 20) &&
+        data.handoverMethod in ['cashier_desk', 'branch_vault', 'bank_deposit'] &&
+        data.collectionIds is list && data.collectionIds.size() >= 1 && data.collectionIds.size() <= 100 &&
+        data.collectionCount is number && data.collectionCount >= 1 &&
+        data.totalCashAmount is number && data.totalCashAmount >= 0 &&
+        data.totalCheckAmount is number && data.totalCheckAmount >= 0 &&
+        data.totalTransferAmount is number && data.totalTransferAmount >= 0 &&
+        data.totalWithholdingTax is number && data.totalWithholdingTax >= 0 &&
+        data.totalRemittedAmount is number && data.totalRemittedAmount > 0 &&
+        (!('denominations' in data) || (data.denominations is list && data.denominations.size() <= 12)) &&
+        data.status in ['submitted', 'verified_received', 'discrepancy_flagged', 'cancelled'] &&
+        data.printCount is number && data.printCount >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- COLLECTION RULES ---
 
     // 1. User Public Profile (No PII)
@@ -1011,7 +1154,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             isBootstrapAdmin() ||
-            (isOwner(memberUid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'branchId', 'updatedAt']))
+            (isOwner(memberUid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'branchId', 'territory', 'updatedAt']))
           );
         allow delete: if isBootstrapAdmin() && isValidId(workspaceId) && isValidId(memberUid);
       }
@@ -1060,10 +1203,14 @@ service cloud.firestore {
           (isBootstrapAdmin() || existing().ownerUid == request.auth.uid) && isWorkspaceMember(workspaceId);
       }
 
-      // 5. Customers Directory
+      // 5. Customers Directory (Tier 1: owner/admin full control; Tier 2: assigned agent contact edits)
       match /customers/{customerId} {
         allow get: if isEmailVerified() && isValidId(workspaceId) && isValidId(customerId) && isWorkspaceMember(workspaceId);
-        allow list: if isEmailVerified() && (isBootstrapAdmin() || resource.data.ownerUid == request.auth.uid);
+        allow list: if isEmailVerified() && (
+          isBootstrapAdmin() ||
+          resource.data.ownerUid == request.auth.uid ||
+          resource.data.assignedAgentUid == request.auth.uid
+        );
         allow create: if isEmailVerified() &&
           isValidId(workspaceId) &&
           isValidId(customerId) &&
@@ -1076,13 +1223,26 @@ service cloud.firestore {
           isValidCustomerRecord(incoming()) &&
           hasImmutableGovernance(incoming(), existing()) &&
           isWorkspaceMember(workspaceId) &&
-          (isBootstrapAdmin() || existing().ownerUid == request.auth.uid) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'email', 'phone', 'streetAddress', 'city', 'stateOrProvince',
-            'postalCode', 'idType', 'idNumber', 'dateOfBirth', 'notes',
-            'creditLimit', 'authorizedDomains', 'contractPrices',
-            'confidenceScore', 'documentSummary', 'sourceDocument', 'updatedAt'
-          ]);
+          (
+            (
+              (isBootstrapAdmin() || existing().ownerUid == request.auth.uid) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'fullName', 'email', 'phone', 'streetAddress', 'city', 'stateOrProvince',
+                'postalCode', 'idType', 'idNumber', 'dateOfBirth', 'notes',
+                'creditLimit', 'authorizedDomains', 'contractPrices',
+                'confidenceScore', 'documentSummary', 'sourceDocument',
+                'assignedAgentUid', 'assignedAgentName', 'assignedTerritory',
+                'assignedBranchId', 'collectionFrequency', 'assignedAt', 'updatedAt'
+              ])
+            ) ||
+            (
+              existing().assignedAgentUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'fullName', 'email', 'phone', 'streetAddress', 'city',
+                'stateOrProvince', 'postalCode', 'notes', 'updatedAt'
+              ])
+            )
+          );
         allow delete: if isEmailVerified() && isValidId(workspaceId) && isValidId(customerId) &&
           (isBootstrapAdmin() || existing().ownerUid == request.auth.uid) && isWorkspaceMember(workspaceId);
       }
@@ -1539,6 +1699,112 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'closedBy', 'closedAt', 'lockedBy', 'lockedAt', 'notes', 'updatedAt'
           ]);
+        allow delete: if false;
+      }
+
+      // 24. Self-Service Staff Access Requests (PII-isolated; applicants cannot self-approve)
+      match /accessRequests/{requestId} {
+        allow get: if isEmailVerified() && isValidId(workspaceId) && isValidId(requestId) &&
+          (isOwner(requestId) || isBootstrapAdmin());
+        allow list: if isEmailVerified() && (isBootstrapAdmin() || resource.data.uid == request.auth.uid);
+        allow create: if isEmailVerified() &&
+          isValidId(workspaceId) &&
+          isValidId(requestId) &&
+          isOwner(requestId) &&
+          isValidAccessRequest(incoming(), workspaceId, requestId) &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isEmailVerified() &&
+          isValidId(workspaceId) &&
+          isValidId(requestId) &&
+          isValidAccessRequest(incoming(), workspaceId, requestId) &&
+          incoming().id == existing().id &&
+          incoming().uid == existing().uid &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isBootstrapAdmin() ||
+            (
+              isOwner(requestId) &&
+              existing().status in ['pending', 'rejected'] &&
+              incoming().status == 'pending' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'applicantEmail', 'requestedRole', 'requestedBranchId',
+                'requestedTerritory', 'employeeCode', 'phoneNumber', 'notes', 'status', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isBootstrapAdmin() && isValidId(workspaceId) && isValidId(requestId);
+      }
+
+      // 25. Agent Payment Collections (Terminal State Locked once verified_posted/voided)
+      match /agentCollections/{collectionId} {
+        allow get: if isEmailVerified() && isValidId(workspaceId) && isValidId(collectionId) && isWorkspaceMember(workspaceId);
+        allow list: if isEmailVerified() && (
+          isBootstrapAdmin() ||
+          resource.data.ownerUid == request.auth.uid ||
+          resource.data.agentUid == request.auth.uid
+        );
+        allow create: if isEmailVerified() &&
+          isValidId(workspaceId) &&
+          isValidId(collectionId) &&
+          isValidAgentCollection(incoming()) &&
+          hasCreateGovernance(incoming(), workspaceId, collectionId) &&
+          isWorkspaceMember(workspaceId) &&
+          incoming().status == 'collected';
+        allow update: if isEmailVerified() &&
+          isValidId(workspaceId) &&
+          isValidId(collectionId) &&
+          isValidAgentCollection(incoming()) &&
+          hasImmutableGovernance(incoming(), existing()) &&
+          isWorkspaceMember(workspaceId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['printCount', 'updatedAt']) ||
+            (
+              !(existing().status in ['verified_posted', 'voided']) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'remittanceId', 'remittanceNumber', 'linkedLedgerEntryId',
+                'linkedJournalEntryId', 'verifiedBy', 'verifiedAt', 'notes', 'printCount', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if false;
+      }
+
+      // 26. Agent Cash & Check Remittance Batches (Terminal State Locked once verified_received/cancelled)
+      match /agentRemittances/{remittanceId} {
+        allow get: if isEmailVerified() && isValidId(workspaceId) && isValidId(remittanceId) && isWorkspaceMember(workspaceId);
+        allow list: if isEmailVerified() && (
+          isBootstrapAdmin() ||
+          resource.data.ownerUid == request.auth.uid ||
+          resource.data.agentUid == request.auth.uid
+        );
+        allow create: if isEmailVerified() &&
+          isValidId(workspaceId) &&
+          isValidId(remittanceId) &&
+          isValidAgentRemittance(incoming()) &&
+          hasCreateGovernance(incoming(), workspaceId, remittanceId) &&
+          isWorkspaceMember(workspaceId) &&
+          incoming().status == 'submitted';
+        allow update: if isEmailVerified() &&
+          isValidId(workspaceId) &&
+          isValidId(remittanceId) &&
+          isValidAgentRemittance(incoming()) &&
+          hasImmutableGovernance(incoming(), existing()) &&
+          isWorkspaceMember(workspaceId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['printCount', 'updatedAt']) ||
+            (
+              !(existing().status in ['verified_received', 'cancelled']) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'cashierReceiptNumber', 'verifiedBy', 'verifiedByUid',
+                'verifiedAt', 'discrepancyAmount', 'discrepancyNotes',
+                'linkedJournalEntryId', 'notes', 'printCount', 'updatedAt'
+              ])
+            )
+          );
         allow delete: if false;
       }
     }

@@ -57,9 +57,12 @@ describe('Firestore Zero-Trust Security Rules & Spec Verification', () => {
       'match /apBills/{billId}',
       'match /apPayments/{voucherId}',
       'match /accountingPeriods/{periodId}',
+      'match /accessRequests/{requestId}',
+      'match /agentCollections/{collectionId}',
+      'match /agentRemittances/{remittanceId}',
     ];
 
-    assert.equal(Object.keys(blueprint.firestore).length, 24);
+    assert.equal(Object.keys(blueprint.firestore).length, 27);
     for (const header of expectedMatchHeaders) {
       assert.ok(rulesText.includes(header), `Missing match block: ${header}`);
     }
@@ -167,6 +170,16 @@ describe('Firestore Zero-Trust Security Rules & Spec Verification', () => {
     assert.ok(rulesText.includes("'fieldConfidences'"));
     assert.ok(rulesText.includes("'failed_keying'"));
     assert.ok(rulesText.includes("'rejected'"));
+  });
+
+  it('enforces Agent Portal access requests, tiered customer edits, and terminal-locked collections & remittances', () => {
+    assert.ok(rulesText.includes('function isValidAccessRequest(data, workspaceId, requestId)'));
+    assert.ok(rulesText.includes('function isValidAgentCollection(data)'));
+    assert.ok(rulesText.includes('function isValidAgentRemittance(data)'));
+    assert.ok(rulesText.includes("incoming().status == 'pending'"));
+    assert.ok(rulesText.includes("existing().assignedAgentUid == request.auth.uid"));
+    assert.ok(rulesText.includes("!(existing().status in ['verified_posted', 'voided'])"));
+    assert.ok(rulesText.includes("!(existing().status in ['verified_received', 'cancelled'])"));
   });
 
   it('keeps every rules helper function within safe CEL AST complexity bounds (<= 35 && operators)', () => {

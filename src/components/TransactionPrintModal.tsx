@@ -62,7 +62,11 @@ export const TransactionPrintModal: React.FC<TransactionPrintModalProps> = ({
             ? `Statement of Account · ${payload.data.customerName}`
             : payload.kind === 'stock_card'
               ? `Stock Card · ${payload.data.sku} (${payload.data.warehouseCode})`
-              : `Print Report · ${payload.data.reportTitle}`;
+              : payload.kind === 'agent_collection_report'
+                ? `Collection Report · ${payload.data.agentName}`
+                : payload.kind === 'agent_remittance_slip'
+                  ? `Remittance Turn-Over Slip · ${payload.data.remittance.remittanceNumber}`
+                  : `Print Report · ${payload.data.reportTitle}`;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
