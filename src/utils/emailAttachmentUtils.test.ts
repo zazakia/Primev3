@@ -165,3 +165,88 @@ test('quota & invalid media error classifiers detect 429 RESOURCE_EXHAUSTED and 
   assert.equal(isInvalidMediaErrorMessage(err400), true);
   assert.equal(isQuotaExhaustedErrorMessage(err400), false);
 });
+
+test('validateAndSniffBinaryAttachment detects JPEG, WEBP, HEIC/HEIF and rejects BMP/TIFF', () => {
+  const validJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40, 0x11)]);
+  assert.deepEqual(validateAndSniffBinaryAttachment(validJpeg, 'application/octet-stream', 'photo.jpg'), {
+    valid: true,
+    sniffedMime: 'image/jpeg',
+  });
+
+  const validWebp = Buffer.concat([
+    Buffer.from('RIFF'),
+    Buffer.from([0x24, 0x00, 0x00, 0x00]),
+    Buffer.from('WEBP'),
+    Buffer.alloc(32, 0x00),
+  ]);
+  assert.deepEqual(validateAndSniffBinaryAttachment(validWebp, 'image/webp', 'scan.webp'), {
+    valid: true,
+    sniffedMime: 'image/webp',
+  });
+
+  const validHeic = Buffer.concat([
+    Buffer.from([0x00, 0x00, 0x00, 0x18]),
+    Buffer.from('ftypheic'),
+    Buffer.alloc(32, 0x00),
+  ]);
+  assert.deepEqual(validateAndSniffBinaryAttachment(validHeic, 'image/heic', 'iphone.heic'), {
+    valid: true,
+    sniffedMime: 'image/heic',
+  });
+
+  const validHeif = Buffer.concat([
+    Buffer.from([0x00, 0x00, 0x00, 0x18]),
+    Buffer.from('ftypmif1'),
+    Buffer.alloc(32, 0x00),
+  ]);
+  assert.deepEqual(validateAndSniffBinaryAttachment(validHeif, 'image/heif', 'photo.heif'), {
+    valid: true,
+    sniffedMime: 'image/heif',
+  });
+
+  const bmpBuf = Buffer.concat([Buffer.from('BM'), Buffer.alloc(40, 0x00)]);
+  assert.equal(validateAndSniffBinaryAttachment(bmpBuf, 'image/bmp', 'scan.bmp').valid, false);
+
+  const tiffLe = Buffer.concat([Buffer.from([0x49, 0x49, 0x2a, 0x00]), Buffer.alloc(40, 0x00)]);
+  assert.equal(validateAndSniffBinaryAttachment(tiffLe, 'image/tiff', 'scan1.tiff').valid, false);
+
+  const tiffBe = Buffer.concat([Buffer.from([0x4d, 0x4d, 0x00, 0x2a]), Buffer.alloc(40, 0x00)]);
+  assert.equal(validateAndSniffBinaryAttachment(tiffBe, 'image/tiff', 'scan2.tiff').valid, false);
+});
+
+test('convertOfficeOrTextBufferToText handles CSV/TSV passthrough, JSON/XML/TXT, and unsupported binaries', async () => {
+  const csvText = 'SKU,Qty\nPCMC-1,10';
+  const csvOut = await convertOfficeOrTextBufferToText(Buffer.from(csvText, 'utf-8'), 'po.csv', 'text/csv');
+  assert.equal(csvOut.category, 'spreadsheet');
+  assert.equal(csvOut.text, csvText);
+
+  const jsonText = '{"poNumber":"PO-123"}';
+  const jsonOut = await convertOfficeOrTextBufferToText(
+    Buffer.from(jsonText, 'utf-8'),
+    'po.json',
+    'application/json'
+  );
+  assert.equal(jsonOut.category, 'structured');
+  assert.equal(jsonOut.text, jsonText);
+
+  const txtOut = await convertOfficeOrTextBufferToText(
+    Buffer.from('  PO-TXT-88  ', 'utf-8'),
+    'notes.txt',
+    'text/plain'
+  );
+  assert.equal(txtOut.category, 'text');
+  assert.equal(txtOut.text, 'PO-TXT-88');
+
+  const unsupportedOut = await convertOfficeOrTextBufferToText(
+    Buffer.alloc(64, 0x00),
+    'app.exe',
+    'application/octet-stream'
+  );
+  assert.equal(unsupportedOut.text, '');
+});
+
+test('parseRetryDelayMs enforces 60s floor, parses retry-in seconds, and falls back to 15m default', () => {
+  assert.equal(parseRetryDelayMs('Please retry in 120s.'), 120_000);
+  assert.equal(parseRetryDelayMs('{"retryDelay":"10s"}'), 60_000);
+  assert.equal(parseRetryDelayMs('429 RESOURCE_EXHAUSTED without explicit delay'), 15 * 60 * 1000);
+});
