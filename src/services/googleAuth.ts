@@ -14,7 +14,7 @@ import {
   signOut,
   User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseConfig from '../config/firebaseConfig';
 import { auth } from './firebase';
 
 export { auth };

@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import test, { after } from 'node:test';
+import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { doc, getDoc, setDoc, terminate } from 'firebase/firestore';
 import { db, testFirestoreConnection } from '../services/firebase';
 import { parseSalesOrderFromEmailText, buildSalesOrderFromEmail } from '../services/gmailSalesOrders';
@@ -33,7 +34,44 @@ import { CustomerLedgerEntry } from '../types/settlement';
 
 const SERVER_URL = 'http://localhost:3000';
 
+let serverProcess: ReturnType<typeof spawn>;
+
+before(async () => {
+  serverProcess = spawn(
+    process.execPath,
+    ['--import', 'tsx/esm', 'server.ts'],
+    {
+      cwd: new URL('../../', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
+      env: { ...process.env, NODE_ENV: 'test', DISABLE_HMR: 'true' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error('Express server did not start within 20s')),
+      20000
+    );
+    const onData = (chunk: Buffer) => {
+      if (chunk.toString().includes('listening')) {
+        clearTimeout(timer);
+        serverProcess.stdout?.off('data', onData);
+        resolve();
+      }
+    };
+    serverProcess.stdout?.on('data', onData);
+    serverProcess.on('error', (err) => { clearTimeout(timer); reject(err); });
+    serverProcess.on('exit', (code) => {
+      if (code !== 0 && code !== null) {
+        clearTimeout(timer);
+        reject(new Error(`Server process exited with code ${code} before becoming ready`));
+      }
+    });
+  });
+});
+
 after(async () => {
+  serverProcess?.kill('SIGTERM');
   await terminate(db);
 });
 

@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Firebase config is now loaded from environment variables via src/config/firebaseConfig.ts
+# This file contains sensitive credentials and must not be committed
+firebase-applet-config.json

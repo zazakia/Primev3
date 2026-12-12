@@ -14,7 +14,7 @@ import {
   persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseConfig from '../config/firebaseConfig';
 
 export const app = getApps().some((existing) => existing.name === '[DEFAULT]')
   ? getApp()
