@@ -1,5 +1,5 @@
 services:
-  app:
+  primev3-app:
     build:
       context: .
       args:
@@ -13,11 +13,28 @@ services:
         VITE_FIREBASE_OAUTH_CLIENT_ID: ${VITE_FIREBASE_OAUTH_CLIENT_ID}
         VITE_FIREBASE_RECAPTCHA_SITE_KEY: ${VITE_FIREBASE_RECAPTCHA_SITE_KEY:-}
         VITE_FIREBASE_MEASUREMENT_ID: ${VITE_FIREBASE_MEASUREMENT_ID:-}
+    image: primev3:local
+    container_name: primev3-app
     restart: unless-stopped
-    ports:
-      - "3000:3000"
+    env_file:
+      - ./.env
     environment:
       NODE_ENV: production
-      PORT: 3000
-      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      PORT: "3000"
       DISABLE_HMR: "true"
+    networks:
+      - coolify
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  coolify:
+    external: true

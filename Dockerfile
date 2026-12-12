@@ -4,11 +4,9 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm install --ignore-scripts
+RUN npm install --legacy-peer-deps --ignore-scripts
 
-# Copy source and build env args (passed at build time via --build-arg)
-COPY . .
-
+# Build-time Firebase env args (injected by docker-compose build args)
 ARG VITE_FIREBASE_API_KEY
 ARG VITE_FIREBASE_AUTH_DOMAIN
 ARG VITE_FIREBASE_PROJECT_ID
@@ -31,6 +29,7 @@ ENV VITE_FIREBASE_OAUTH_CLIENT_ID=$VITE_FIREBASE_OAUTH_CLIENT_ID
 ENV VITE_FIREBASE_RECAPTCHA_SITE_KEY=$VITE_FIREBASE_RECAPTCHA_SITE_KEY
 ENV VITE_FIREBASE_MEASUREMENT_ID=$VITE_FIREBASE_MEASUREMENT_ID
 
+COPY . .
 RUN npm run build
 
 # ── Stage 2: production runtime ──────────────────────────────────────────────
@@ -38,21 +37,23 @@ FROM node:22-alpine AS runner
 
 WORKDIR /app
 
-# Only install production deps
 COPY package*.json ./
-RUN npm install --omit=dev --ignore-scripts
+RUN npm install --omit=dev --legacy-peer-deps --ignore-scripts
 
-# Copy built frontend and server source
+# tsx for running server.ts directly
+RUN npm install tsx --no-save --legacy-peer-deps --ignore-scripts
+
+# Built frontend
 COPY --from=builder /app/dist ./dist
+
+# Server source
 COPY --from=builder /app/src ./src
 COPY --from=builder /app/server ./server
 COPY server.ts liveVoiceBridge.ts tsconfig.json ./
 
-# tsx is needed to run server.ts directly in production
-RUN npm install tsx --no-save --ignore-scripts
-
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV DISABLE_HMR=true
 
 EXPOSE 3000
 
