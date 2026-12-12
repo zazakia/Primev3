@@ -5,8 +5,7 @@
 name = "primev3"
 pages_build_output_dir = "dist"
 compatibility_date = "2024-09-23"
-compatibility_flags = ["nodejs_compat", "websocket_compression"]
-account_id = "01fef536968adc3cacdbca6621cab29e"
+compatibility_flags = ["nodejs_compat"]
 
 [vars]
 NODE_ENV = "production"
