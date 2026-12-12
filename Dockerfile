@@ -4,7 +4,7 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm ci --ignore-scripts
+RUN npm install --ignore-scripts
 
 # Copy source and build env args (passed at build time via --build-arg)
 COPY . .
@@ -40,7 +40,7 @@ WORKDIR /app
 
 # Only install production deps
 COPY package*.json ./
-RUN npm ci --omit=dev --ignore-scripts
+RUN npm install --omit=dev --ignore-scripts
 
 # Copy built frontend and server source
 COPY --from=builder /app/dist ./dist
