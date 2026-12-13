@@ -339,3 +339,56 @@ test('parseDocumentUnified throws descriptive errors on HTTP error, success:fals
     }
   );
 });
+
+test('parseDocumentUnified forwards preferredChain and surfaces providerId, aiUsage, and latencyMs', async () => {
+  let sentBody: Record<string, unknown> = {};
+  await withMockedFetch(
+    (async (_url, init) => {
+      sentBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          providerId: 'anthropic',
+          modelUsed: 'claude-haiku-4-5-20251001',
+          latencyMs: 412,
+          usage: {
+            promptTokens: 1200,
+            completionTokens: 300,
+            totalTokens: 1500,
+            costUsd: 0.0027,
+            costPhp: 0.1566,
+            pricingKnown: true,
+          },
+          result: {
+            documentType: 'purchase_order',
+            confidenceScore: 97,
+            purchaseOrder: {
+              poNumber: 'PO-HAIKU-1',
+              clientCompany: 'Davao Buyer',
+              lineItems: [{ itemCode: 'SKU-1', description: 'Oil', quantity: 1, uom: 'cases', unitPrice: 1000 }],
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch,
+    async () => {
+      const res = await parseDocumentUnified({
+        mode: 'purchase_order',
+        strategy: 'ai_multimodal',
+        fileName: 'po.pdf',
+        mimeType: 'application/pdf',
+        fileBase64: 'data:application/pdf;base64,JVBERi0=',
+        defaultBranch: 'davao_main',
+        preferredChain: 'anthropic:claude-haiku-4-5-20251001',
+      });
+
+      assert.equal(sentBody.preferredChain, 'anthropic:claude-haiku-4-5-20251001');
+      assert.equal(res.providerId, 'anthropic');
+      assert.equal(res.modelUsed, 'claude-haiku-4-5-20251001');
+      assert.equal(res.latencyMs, 412);
+      assert.equal(res.aiUsage?.totalTokens, 1500);
+      assert.equal(res.aiUsage?.costPhp, 0.1566);
+    }
+  );
+});

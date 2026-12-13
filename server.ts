@@ -3,12 +3,15 @@ import dotenv from 'dotenv';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { attachLiveVoiceWebSocket } from './liveVoiceBridge.ts';
 import {
   analyzeEmailAttachmentWithGemini,
   EmailAttachmentApiError,
 } from './server/emailAttachmentParser.ts';
+import { AiGatewayError, generateJson } from './server/ai/gateway.ts';
+import { AI_MODEL_CATALOG } from './server/ai/pricing.ts';
+import { listProviderStatus } from './server/ai/providers.ts';
+import { JsonSchema } from './server/ai/schema.ts';
 
 dotenv.config();
 
@@ -27,10 +30,18 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
 });
 
-// Document scanning & OCR extraction endpoint using Gemini Vision
+// AI provider availability & model catalog (never exposes API keys)
+app.get('/api/ai/providers', (req, res) => {
+  res.json({
+    providers: listProviderStatus(process.env),
+    catalog: AI_MODEL_CATALOG,
+  });
+});
+
+// Document scanning & OCR extraction endpoint using Multi-LLM AI Gateway
 app.post('/api/scan-document', async (req, res) => {
   try {
-    const { fileBase64, mimeType } = req.body;
+    const { fileBase64, mimeType, preferredChain } = req.body;
 
     if (!fileBase64) {
       return res.status(400).json({
@@ -38,14 +49,7 @@ app.post('/api/scan-document', async (req, res) => {
       });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
     const scanType = req.body.scanType || 'customer';
-
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured on the server. Live Gemini Vision OCR requires a valid API key.',
-      });
-    }
 
     // Parse and normalize base64 payload and MIME type
     let cleanMime = mimeType || 'image/jpeg';
@@ -78,17 +82,8 @@ app.post('/api/scan-document', async (req, res) => {
       base64Data = fileBase64.trim();
     }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-
     let promptText = '';
-    let responseSchema: any = null;
+    let responseSchema: JsonSchema;
 
     if (scanType === 'check') {
       promptText = `You are an expert banking intake, commercial check scanner, and financial OCR assistant.
@@ -112,20 +107,20 @@ Fields to extract:
 If any field is missing or illegible, provide a sensible empty string or 0 for amount. Do not hallucinate.`;
 
       responseSchema = {
-        type: Type.OBJECT,
+        type: 'object',
         properties: {
-          bankName: { type: Type.STRING, description: 'Issuing bank name' },
-          branch: { type: Type.STRING, description: 'Bank branch' },
-          checkNumber: { type: Type.STRING, description: 'Check number' },
-          accountNumber: { type: Type.STRING, description: 'Drawer account number' },
-          checkDate: { type: Type.STRING, description: 'Date on check' },
-          payee: { type: Type.STRING, description: 'Pay to the order of' },
-          amount: { type: Type.NUMBER, description: 'Numeric amount' },
-          amountInWords: { type: Type.STRING, description: 'Amount in words' },
-          issuerName: { type: Type.STRING, description: 'Drawer or account title' },
-          remarks: { type: Type.STRING, description: 'Memo or notes' },
-          confidenceScore: { type: Type.INTEGER, description: 'Confidence score 0-100' },
-          summary: { type: Type.STRING, description: 'Check summary' },
+          bankName: { type: 'string', description: 'Issuing bank name' },
+          branch: { type: 'string', description: 'Bank branch' },
+          checkNumber: { type: 'string', description: 'Check number' },
+          accountNumber: { type: 'string', description: 'Drawer account number' },
+          checkDate: { type: 'string', description: 'Date on check' },
+          payee: { type: 'string', description: 'Pay to the order of' },
+          amount: { type: 'number', description: 'Numeric amount' },
+          amountInWords: { type: 'string', description: 'Amount in words' },
+          issuerName: { type: 'string', description: 'Drawer or account title' },
+          remarks: { type: 'string', description: 'Memo or notes' },
+          confidenceScore: { type: 'integer', description: 'Confidence score 0-100' },
+          summary: { type: 'string', description: 'Check summary' },
         },
         required: ['checkNumber', 'payee', 'amount'],
       };
@@ -152,21 +147,21 @@ Extract the following customer fields:
 If any field cannot be found or is completely illegible, provide an empty string for that field. Do not invent synthetic details.`;
 
       responseSchema = {
-        type: Type.OBJECT,
+        type: 'object',
         properties: {
-          fullName: { type: Type.STRING, description: 'Full customer name' },
-          email: { type: Type.STRING, description: 'Customer email' },
-          phone: { type: Type.STRING, description: 'Customer phone number' },
-          streetAddress: { type: Type.STRING, description: 'Street address' },
-          city: { type: Type.STRING, description: 'City' },
-          stateOrProvince: { type: Type.STRING, description: 'State or province' },
-          postalCode: { type: Type.STRING, description: 'Postal or ZIP code' },
-          idType: { type: Type.STRING, description: 'Type of ID document' },
-          idNumber: { type: Type.STRING, description: 'ID number or code' },
-          dateOfBirth: { type: Type.STRING, description: 'Date of birth' },
-          notes: { type: Type.STRING, description: 'Handwritten remarks or notes' },
-          confidenceScore: { type: Type.INTEGER, description: 'Confidence score 0-100' },
-          summary: { type: Type.STRING, description: 'Document summary' },
+          fullName: { type: 'string', description: 'Full customer name' },
+          email: { type: 'string', description: 'Customer email' },
+          phone: { type: 'string', description: 'Customer phone number' },
+          streetAddress: { type: 'string', description: 'Street address' },
+          city: { type: 'string', description: 'City' },
+          stateOrProvince: { type: 'string', description: 'State or province' },
+          postalCode: { type: 'string', description: 'Postal or ZIP code' },
+          idType: { type: 'string', description: 'Type of ID document' },
+          idNumber: { type: 'string', description: 'ID number or code' },
+          dateOfBirth: { type: 'string', description: 'Date of birth' },
+          notes: { type: 'string', description: 'Handwritten remarks or notes' },
+          confidenceScore: { type: 'integer', description: 'Confidence score 0-100' },
+          summary: { type: 'string', description: 'Document summary' },
         },
         required: ['fullName'],
       };
@@ -190,55 +185,26 @@ If any field cannot be found or is completely illegible, provide an empty string
           },
         ];
 
-    const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-    let response: any = null;
-    let lastErrorMessage = '';
+    const gatewayResult = await generateJson({
+      task: scanType === 'check' ? 'scan_check' : 'scan_customer',
+      parts: partsContent,
+      schema: responseSchema,
+      env: process.env,
+      preferredChain,
+    });
 
-    for (const modelName of candidateModels) {
-      try {
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('OCR request timeout after 25s')), 25000)
-        );
-        const callPromise = ai.models.generateContent({
-          model: modelName,
-          contents: {
-            parts: partsContent,
-          },
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema,
-            ...(modelName === 'gemini-4-hydrogen'
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : {}),
-          },
-        });
-        response = await Promise.race([callPromise, timeoutPromise]);
-        if (response && response.text) {
-          console.log(`Successfully processed document using ${modelName} (scanType=${scanType})`);
-          break;
-        }
-      } catch (err: any) {
-        lastErrorMessage = err instanceof Error ? err.message : String(err);
-        console.warn(`OCR model ${modelName} failed:`, lastErrorMessage);
-      }
-    }
-
-    if (!response || !response.text) {
-      return res.status(502).json({
-        error: lastErrorMessage || 'Gemini Vision OCR did not return a structured extraction.',
-      });
-    }
-
-    let rawText = response.text.trim();
-    if (rawText.startsWith('```')) {
-      rawText = rawText.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim();
-    }
-    const customerData = JSON.parse(rawText);
     return res.json({
       success: true,
-      data: customerData,
+      data: gatewayResult.json,
+      providerId: gatewayResult.providerId,
+      modelUsed: gatewayResult.modelUsed,
+      usage: gatewayResult.usage,
+      latencyMs: gatewayResult.latencyMs,
     });
   } catch (error: any) {
+    if (error instanceof AiGatewayError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
     const message = error instanceof Error ? error.message : 'Unexpected server error during document OCR.';
     console.error('OCR processing error:', message);
     return res.status(502).json({
@@ -257,6 +223,7 @@ app.post('/api/parse-document', async (req, res) => {
       rawText,
       fileName = 'document',
       clientFormatHint = '',
+      preferredChain,
     } = req.body || {};
 
     if (!fileBase64 && (!rawText || !String(rawText).trim())) {
@@ -264,22 +231,6 @@ app.post('/api/parse-document', async (req, res) => {
         error: 'Provide either fileBase64 (image/PDF/SVG) or rawText content to parse.',
       });
     }
-
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured on the server. Multimodal AI document parsing requires a valid API key.',
-      });
-    }
-
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
 
     const partsContent: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
 
@@ -368,40 +319,40 @@ If documentType is "bank_check":
 
     partsContent.push({ text: promptText });
 
-    const purchaseOrderSchema = {
-      type: Type.OBJECT,
+    const purchaseOrderSchema: JsonSchema = {
+      type: 'object',
       properties: {
-        poNumber: { type: Type.STRING },
-        clientCompany: { type: Type.STRING },
-        clientName: { type: Type.STRING },
-        clientEmail: { type: Type.STRING },
-        clientPhone: { type: Type.STRING },
-        clientTin: { type: Type.STRING },
-        deliveryAddress: { type: Type.STRING },
-        city: { type: Type.STRING },
-        stateOrProvince: { type: Type.STRING },
-        postalCode: { type: Type.STRING },
-        orderDate: { type: Type.STRING },
-        requestedDeliveryDate: { type: Type.STRING },
-        paymentTerms: { type: Type.STRING },
-        currency: { type: Type.STRING },
-        vatMode: { type: Type.STRING },
-        statedSubtotal: { type: Type.NUMBER },
-        statedTaxAmount: { type: Type.NUMBER },
-        statedDiscountAmount: { type: Type.NUMBER },
-        statedTotalAmount: { type: Type.NUMBER },
-        notes: { type: Type.STRING },
+        poNumber: { type: 'string' },
+        clientCompany: { type: 'string' },
+        clientName: { type: 'string' },
+        clientEmail: { type: 'string' },
+        clientPhone: { type: 'string' },
+        clientTin: { type: 'string' },
+        deliveryAddress: { type: 'string' },
+        city: { type: 'string' },
+        stateOrProvince: { type: 'string' },
+        postalCode: { type: 'string' },
+        orderDate: { type: 'string' },
+        requestedDeliveryDate: { type: 'string' },
+        paymentTerms: { type: 'string' },
+        currency: { type: 'string' },
+        vatMode: { type: 'string' },
+        statedSubtotal: { type: 'number' },
+        statedTaxAmount: { type: 'number' },
+        statedDiscountAmount: { type: 'number' },
+        statedTotalAmount: { type: 'number' },
+        notes: { type: 'string' },
         lineItems: {
-          type: Type.ARRAY,
+          type: 'array',
           items: {
-            type: Type.OBJECT,
+            type: 'object',
             properties: {
-              itemCode: { type: Type.STRING },
-              description: { type: Type.STRING },
-              quantity: { type: Type.NUMBER },
-              uom: { type: Type.STRING },
-              unitPrice: { type: Type.NUMBER },
-              lineTotal: { type: Type.NUMBER },
+              itemCode: { type: 'string' },
+              description: { type: 'string' },
+              quantity: { type: 'number' },
+              uom: { type: 'string' },
+              unitPrice: { type: 'number' },
+              lineTotal: { type: 'number' },
             },
             required: ['description', 'quantity', 'unitPrice'],
           },
@@ -410,44 +361,44 @@ If documentType is "bank_check":
       required: ['poNumber', 'clientCompany', 'lineItems'],
     };
 
-    const bankCheckSchema = {
-      type: Type.OBJECT,
+    const bankCheckSchema: JsonSchema = {
+      type: 'object',
       properties: {
-        bankName: { type: Type.STRING },
-        branch: { type: Type.STRING },
-        brstnCode: { type: Type.STRING },
-        checkType: { type: Type.STRING },
-        checkNumber: { type: Type.STRING },
-        accountNumber: { type: Type.STRING },
-        checkDate: { type: Type.STRING },
-        payee: { type: Type.STRING },
-        amount: { type: Type.NUMBER },
-        amountInWords: { type: Type.STRING },
-        currency: { type: Type.STRING },
-        issuerName: { type: Type.STRING },
-        signatories: { type: Type.STRING },
-        isCrossed: { type: Type.BOOLEAN },
-        micrLine: { type: Type.STRING },
-        remarks: { type: Type.STRING },
+        bankName: { type: 'string' },
+        branch: { type: 'string' },
+        brstnCode: { type: 'string' },
+        checkType: { type: 'string' },
+        checkNumber: { type: 'string' },
+        accountNumber: { type: 'string' },
+        checkDate: { type: 'string' },
+        payee: { type: 'string' },
+        amount: { type: 'number' },
+        amountInWords: { type: 'string' },
+        currency: { type: 'string' },
+        issuerName: { type: 'string' },
+        signatories: { type: 'string' },
+        isCrossed: { type: 'boolean' },
+        micrLine: { type: 'string' },
+        remarks: { type: 'string' },
       },
       required: ['bankName', 'checkNumber', 'checkDate', 'payee', 'amount', 'amountInWords'],
     };
 
-    const baseProperties: Record<string, any> = {
+    const baseProperties: Record<string, JsonSchema> = {
       documentType: {
-        type: Type.STRING,
+        type: 'string',
         description: 'Must be either "purchase_order" or "bank_check"',
       },
       detectedFormatLabel: {
-        type: Type.STRING,
+        type: 'string',
         description: 'Human-readable detected template/format name (e.g. "SM Retail Tabular PO", "BDO Corporate Check")',
       },
       confidenceScore: {
-        type: Type.INTEGER,
+        type: 'integer',
         description: 'Overall extraction confidence score from 0 to 100',
       },
       summary: {
-        type: Type.STRING,
+        type: 'string',
         description: 'Brief 1-sentence summary of the parsed document',
       },
     };
@@ -464,65 +415,32 @@ If documentType is "bank_check":
       baseProperties.bankCheck = bankCheckSchema;
     }
 
-    const responseSchema = {
-      type: Type.OBJECT,
+    const responseSchema: JsonSchema = {
+      type: 'object',
       properties: baseProperties,
       required: requiredRoot,
     };
 
-    const candidateModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
-    let response: any = null;
-    let modelUsed = '';
-    let lastErrorMessage = '';
-
-    for (const modelName of candidateModels) {
-      try {
-        const timeoutMs = modelName === 'gemini-3.1-flash-lite' ? 18000 : 25000;
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Document parsing timeout after ${timeoutMs / 1000}s`)), timeoutMs)
-        );
-        const callPromise = ai.models.generateContent({
-          model: modelName,
-          contents: {
-            parts: partsContent,
-          },
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema,
-            ...(modelName === 'gemini-4-hydrogen'
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : {}),
-          },
-        });
-        response = await Promise.race([callPromise, timeoutPromise]);
-        if (response && response.text) {
-          modelUsed = modelName;
-          break;
-        }
-      } catch (err: any) {
-        lastErrorMessage = err instanceof Error ? err.message : String(err);
-        console.warn(`Document parser model ${modelName} failed:`, lastErrorMessage);
-      }
-    }
-
-    if (!response || !response.text) {
-      return res.status(502).json({
-        error: lastErrorMessage || 'Gemini document parser did not return a structured payload.',
-      });
-    }
-
-    let cleanedJson = response.text.trim();
-    if (cleanedJson.startsWith('```')) {
-      cleanedJson = cleanedJson.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim();
-    }
-    const parsedPayload = JSON.parse(cleanedJson);
+    const gatewayResult = await generateJson({
+      task: 'parse_document',
+      parts: partsContent,
+      schema: responseSchema,
+      env: process.env,
+      preferredChain,
+    });
 
     return res.json({
       success: true,
-      modelUsed,
-      result: parsedPayload,
+      providerId: gatewayResult.providerId,
+      modelUsed: gatewayResult.modelUsed,
+      usage: gatewayResult.usage,
+      latencyMs: gatewayResult.latencyMs,
+      result: gatewayResult.json,
     });
   } catch (error: any) {
+    if (error instanceof AiGatewayError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
     const message =
       error instanceof Error ? error.message : 'Unexpected server error while parsing document.';
     console.error('Document parsing engine error:', message);
@@ -535,7 +453,7 @@ If documentType is "bank_check":
 // Email attachment PO classification & extraction endpoint (Images, PDF, Excel, CSV, Word, JSON/XML, Text)
 app.post('/api/parse-email-po', async (req, res) => {
   try {
-    const { emailSubject, emailFrom, emailBody, attachment } = req.body || {};
+    const { emailSubject, emailFrom, emailBody, attachment, preferredChain } = req.body || {};
 
     if (!attachment?.base64Data && (!emailBody || !String(emailBody).trim())) {
       return res.status(400).json({
@@ -543,22 +461,14 @@ app.post('/api/parse-email-po', async (req, res) => {
       });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured on the server. Live email attachment PO extraction requires a valid API key.',
-      });
-    }
-
-    const result = await analyzeEmailAttachmentWithGemini(
-      {
-        emailSubject,
-        emailFrom,
-        emailBody,
-        attachment,
-      },
-      apiKey
-    );
+    const result = await analyzeEmailAttachmentWithGemini({
+      emailSubject,
+      emailFrom,
+      emailBody,
+      attachment,
+      preferredChain,
+      env: process.env,
+    });
 
     return res.json({
       success: true,

@@ -128,7 +128,7 @@ service cloud.firestore {
           'id', 'name', 'monitoredEmail', 'ownerUid', 'ownerEmail',
           'managerApprovalThreshold', 'executiveApprovalThreshold',
           'priceVarianceTolerancePct', 'stockReservationDays',
-          'showLogisticsModule', 'showVoiceCopilot',
+          'showLogisticsModule', 'showVoiceCopilot', 'aiModelConfig',
           'createdAt', 'updatedAt'
         ]) &&
         data.id == workspaceId &&
@@ -142,6 +142,7 @@ service cloud.firestore {
         (!('stockReservationDays' in data) || (data.stockReservationDays is number && data.stockReservationDays >= 1 && data.stockReservationDays <= 90)) &&
         isOptionalBool(data, 'showLogisticsModule') &&
         isOptionalBool(data, 'showVoiceCopilot') &&
+        (!('aiModelConfig' in data) || data.aiModelConfig is map) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -617,6 +618,41 @@ service cloud.firestore {
         data.senderTrustStatus in ['verified', 'staff_approved', 'lookalike_warning', 'unknown_sender', 'quarantined'] &&
         data.extractionStatus in ['received', 'extracted', 'encoded', 'quarantined', 'duplicate_skipped'] &&
         (!('confidenceScore' in data) || (data.confidenceScore is number && data.confidenceScore >= 0 && data.confidenceScore <= 100)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiAuditLog(data) {
+      let k = data.keys();
+      return k.hasAll([
+          'id', 'workspaceId', 'ownerUid', 'task', 'providerId', 'modelUsed',
+          'fileName', 'confidenceScore', 'promptTokens', 'completionTokens',
+          'totalTokens', 'costUsd', 'costPhp', 'latencyMs', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        k.hasOnly([
+          'id', 'workspaceId', 'ownerUid', 'task', 'providerId', 'modelUsed',
+          'fileName', 'confidenceScore', 'promptTokens', 'completionTokens',
+          'totalTokens', 'costUsd', 'costPhp', 'latencyMs', 'status',
+          'errorMessage', 'triggeredByName', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.id, 128) &&
+        isNonEmptyString(data.workspaceId, 128) &&
+        isNonEmptyString(data.ownerUid, 128) &&
+        data.task in ['scan_customer', 'scan_check', 'parse_document', 'email_po'] &&
+        isNonEmptyString(data.providerId, 60) &&
+        isNonEmptyString(data.modelUsed, 160) &&
+        isNonEmptyString(data.fileName, 260) &&
+        data.confidenceScore is number && data.confidenceScore >= 0 && data.confidenceScore <= 100 &&
+        data.promptTokens is number && data.promptTokens >= 0 &&
+        data.completionTokens is number && data.completionTokens >= 0 &&
+        data.totalTokens is number && data.totalTokens >= 0 &&
+        data.costUsd is number && data.costUsd >= 0 &&
+        data.costPhp is number && data.costPhp >= 0 &&
+        data.latencyMs is number && data.latencyMs >= 0 &&
+        data.status in ['success', 'error'] &&
+        isOptionalString(data, 'errorMessage', 500) &&
+        isOptionalString(data, 'triggeredByName', 120) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -1121,7 +1157,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'monitoredEmail', 'managerApprovalThreshold', 'executiveApprovalThreshold',
           'priceVarianceTolerancePct', 'stockReservationDays', 'showLogisticsModule',
-          'showVoiceCopilot', 'updatedAt'
+          'showVoiceCopilot', 'aiModelConfig', 'updatedAt'
         ]);
       allow delete: if false;
 
@@ -1483,6 +1519,20 @@ service cloud.firestore {
             ])
           );
         allow delete: if isBootstrapAdmin() && isValidId(workspaceId) && isValidId(emailId);
+      }
+
+      // 15b. AI Confidence & Token Cost Audit Logs
+      match /aiAuditLogs/{logId} {
+        allow get: if isEmailVerified() && isValidId(workspaceId) && isValidId(logId) && isWorkspaceMember(workspaceId);
+        allow list: if isEmailVerified() && (isBootstrapAdmin() || resource.data.ownerUid == request.auth.uid);
+        allow create: if isEmailVerified() &&
+          isValidId(workspaceId) &&
+          isValidId(logId) &&
+          isValidAiAuditLog(incoming()) &&
+          hasCreateGovernance(incoming(), workspaceId, logId) &&
+          isWorkspaceMember(workspaceId);
+        allow update: if false;
+        allow delete: if isBootstrapAdmin() && isValidId(workspaceId) && isValidId(logId);
       }
 
       // 15. Learned SKU / UOM / Ship-To Mapping Rules

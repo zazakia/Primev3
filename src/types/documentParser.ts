@@ -106,7 +106,17 @@ export interface DocumentParseResult {
   detectedFormat: DetectedDocumentFormat;
   formatLabel: string;
   engineUsed: 'deterministic_local' | 'gemini_multimodal_hybrid';
+  providerId?: string;
   modelUsed?: string;
+  aiUsage?: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    costUsd: number;
+    costPhp: number;
+    pricingKnown: boolean;
+  };
+  latencyMs?: number;
   confidenceScore: number;
   sourceFileName: string;
   sourceMimeType: string;

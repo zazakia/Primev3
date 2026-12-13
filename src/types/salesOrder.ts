@@ -83,6 +83,33 @@ export interface OrderStatusHistoryEntry {
 
 export type OrderApprovalTier = 'standard' | 'manager' | 'executive';
 
+export interface AiModelRoutingConfig {
+  parseDocument?: string; // e.g. "anthropic:claude-haiku-4-5-20251001" or "openrouter:deepseek/deepseek-chat"
+  emailPo?: string;
+  scanCheck?: string;
+  scanCustomer?: string;
+  customModels?: string[];
+}
+
+export interface AiExecutionAuditRecord {
+  id: string;
+  task: 'scan_customer' | 'scan_check' | 'parse_document' | 'email_po';
+  providerId: string;
+  modelUsed: string;
+  fileName: string;
+  confidenceScore: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  costPhp: number;
+  latencyMs: number;
+  status: 'success' | 'error';
+  errorMessage?: string;
+  triggeredByName?: string;
+  createdAt?: string;
+}
+
 export interface WorkspaceGovernanceConfig {
   managerApprovalThreshold: number; // Default ₱50,000
   executiveApprovalThreshold: number; // Default ₱100,000
@@ -90,6 +117,7 @@ export interface WorkspaceGovernanceConfig {
   stockReservationDays: number; // Default 3 days
   showLogisticsModule: boolean; // Optional module visibility toggle (Q6)
   showVoiceCopilot: boolean; // Optional module visibility toggle (Q6)
+  aiModelConfig?: AiModelRoutingConfig;
 }
 
 export const DEFAULT_WORKSPACE_GOVERNANCE: WorkspaceGovernanceConfig = {

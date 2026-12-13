@@ -224,6 +224,13 @@ describe('Firestore Zero-Trust Security Rules & Spec Verification', () => {
       `salesOrders allow create estimated expression budget ${salesOrderCreateBudget} is too close to Firestore 1,000-expression limit`
     );
   });
+
+  it('validates aiModelConfig on workspace governance and immutable aiAuditLogs collection rules', () => {
+    assert.match(rulesText, /'aiModelConfig'/);
+    assert.match(rulesText, /function\s+isValidAiAuditLog\s*\(data\)/);
+    assert.match(rulesText, /match\s+\/aiAuditLogs\/\{logId\}/);
+    assert.match(rulesText, /match\s+\/aiAuditLogs\/\{logId\}[\s\S]*allow\s+update:\s*if\s+false;/);
+  });
 });
 
 

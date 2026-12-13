@@ -328,6 +328,18 @@ test('Integration: Express Backend HTTP & PWA Endpoints Respond Correctly', asyn
   assert.equal(badParseRes.status, 400);
   const badParseJson = (await badParseRes.json()) as { error: string };
   assert.match(badParseJson.error, /Provide either fileBase64/);
+
+  const providersRes = await fetch(`${SERVER_URL}/api/ai/providers`);
+  assert.equal(providersRes.status, 200);
+  const providersJson = (await providersRes.json()) as {
+    providers: Array<{ id: string; configured: boolean }>;
+    catalog: Array<{ spec: string }>;
+  };
+  assert.ok(Array.isArray(providersJson.providers) && providersJson.providers.length >= 8);
+  assert.ok(providersJson.providers.some((p) => p.id === 'anthropic'));
+  assert.ok(providersJson.providers.some((p) => p.id === 'openrouter'));
+  assert.ok(providersJson.providers.some((p) => p.id === 'deepseek'));
+  assert.ok(Array.isArray(providersJson.catalog) && providersJson.catalog.length >= 10);
 });
 
 test('Performance Benchmark: 1,000-order aggregation, search throughput, PDF generation & HTTP latency', async () => {

@@ -16,11 +16,13 @@ import { DocumentViewer } from './DocumentViewer';
 import { ExtractionForm } from './ExtractionForm';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { rasterizeSvgToPngDataUrl, compressDocumentPreviewForFirestore } from '../utils/imageCompression';
+import { recordAiAuditLogInFirestore } from '../services/firestoreErpService';
 
 interface SplitScreenScanModalProps {
   isOpen: boolean;
   onClose: () => void;
   onCustomerEncoded: (recordData: Omit<CustomerRecord, 'id' | 'createdAt' | 'updatedAt'>) => void;
+  preferredChain?: string;
 }
 
 type ScanModalStep = 'source_picker' | 'analyzing' | 'split_verification';
@@ -29,6 +31,7 @@ export const SplitScreenScanModal: React.FC<SplitScreenScanModalProps> = ({
   isOpen,
   onClose,
   onCustomerEncoded,
+  preferredChain,
 }) => {
   const [step, setStep] = useState<ScanModalStep>('source_picker');
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
@@ -81,14 +84,46 @@ export const SplitScreenScanModal: React.FC<SplitScreenScanModalProps> = ({
           mimeType: mimeType,
           fileName: fileName,
           scanType: 'customer',
+          preferredChain,
         }),
       });
 
       const result = await response.json();
 
       if (!response.ok || !result.success) {
-        throw new Error(result.error || 'Failed to process document with Gemini AI.');
+        const errMsg = result.error || 'Failed to process document with AI.';
+        void recordAiAuditLogInFirestore({
+          task: 'scan_customer',
+          providerId: result.providerId || 'gateway',
+          modelUsed: result.modelUsed || preferredChain || 'default',
+          fileName,
+          confidenceScore: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          costUsd: 0,
+          costPhp: 0,
+          latencyMs: 0,
+          status: 'error',
+          errorMessage: errMsg,
+        });
+        throw new Error(errMsg);
       }
+
+      void recordAiAuditLogInFirestore({
+        task: 'scan_customer',
+        providerId: result.providerId || 'gemini',
+        modelUsed: result.modelUsed || 'gemini-4-hydrogen',
+        fileName,
+        confidenceScore: Number(result.data?.confidenceScore || 90),
+        promptTokens: result.usage?.promptTokens || 0,
+        completionTokens: result.usage?.completionTokens || 0,
+        totalTokens: result.usage?.totalTokens || 0,
+        costUsd: result.usage?.costUsd || 0,
+        costPhp: result.usage?.costPhp || 0,
+        latencyMs: result.latencyMs || 0,
+        status: 'success',
+      });
 
       setExtractedData(result.data);
       setStep('split_verification');

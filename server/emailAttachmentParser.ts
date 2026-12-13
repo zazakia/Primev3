@@ -6,17 +6,21 @@
 import crypto from 'crypto';
 import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   classifyEmailAttachment,
   EmailAttachmentCategory,
   MAX_EMAIL_ATTACHMENT_BYTES,
 } from '../src/utils/emailAttachmentUtils.ts';
+import { AiGatewayError, clearAiGatewayCooldowns, generateJson } from './ai/gateway.ts';
+import { TokenCostBreakdown } from './ai/pricing.ts';
+import { JsonSchema } from './ai/schema.ts';
 
 export interface EmailAttachmentParseInput {
   emailSubject?: string;
   emailFrom?: string;
   emailBody?: string;
+  preferredChain?: string;
+  env?: Record<string, string | undefined>;
   attachment?: {
     fileName: string;
     mimeType?: string;
@@ -48,6 +52,9 @@ export interface EmailPoClassificationResponse {
   summary: string;
   extractedTextPreview?: string;
   modelUsed?: string;
+  providerId?: string;
+  aiUsage?: TokenCostBreakdown;
+  latencyMs?: number;
   purchaseOrder?: {
     poNumber?: string;
     clientCompany?: string;
@@ -246,6 +253,7 @@ export function parseRetryDelayMs(msg: string): number {
 
 export function clearAttachmentParserCaches(): void {
   modelCooldownUntil.clear();
+  clearAiGatewayCooldowns();
   attachmentResultCache.clear();
 }
 
@@ -399,7 +407,7 @@ export async function convertOfficeOrTextBufferToText(
  */
 export async function analyzeEmailAttachmentWithGemini(
   input: EmailAttachmentParseInput,
-  apiKey: string
+  apiKey?: string
 ): Promise<EmailPoClassificationResponse> {
   const emailSubject = String(input.emailSubject || '').slice(0, 500);
   const emailFrom = String(input.emailFrom || '').slice(0, 300);
@@ -409,6 +417,8 @@ export async function analyzeEmailAttachmentWithGemini(
   hash.update(emailSubject);
   hash.update('|');
   hash.update(input.attachment?.fileName || '');
+  hash.update('|');
+  hash.update(input.preferredChain || '');
   hash.update('|');
   hash.update(input.attachment?.base64Data || emailBody);
   const cacheKey = hash.digest('hex');
@@ -584,83 +594,83 @@ Extract EVERY visible header field and EVERY line item accurately without halluc
 
   partsContent.push({ text: promptText });
 
-  const responseSchema = {
-    type: Type.OBJECT,
+  const responseSchema: JsonSchema = {
+    type: 'object',
     properties: {
       isPurchaseOrder: {
-        type: Type.BOOLEAN,
+        type: 'boolean',
         description:
           'True only if this attachment/email is a genuine Purchase Order, Sales Order, or itemized RFQ.',
       },
       documentClassification: {
-        type: Type.STRING,
+        type: 'string',
         description:
           'One of: "purchase_order", "sales_order", "rfq", "invoice", "bank_check", "other"',
       },
       classificationReason: {
-        type: Type.STRING,
+        type: 'string',
         description: 'Short explanation of why this is or is not a Purchase Order.',
       },
       detectedFormatLabel: {
-        type: Type.STRING,
+        type: 'string',
         description:
           'Human-readable format label, e.g. "PDF Purchase Order", "Excel Spreadsheet PO", "Scanned Image PO".',
       },
       confidenceScore: {
-        type: Type.INTEGER,
+        type: 'integer',
         description: 'Confidence score from 0 to 100.',
       },
       fieldConfidences: {
-        type: Type.OBJECT,
+        type: 'object',
         description: 'Per-field extraction confidence scores from 0 to 100.',
         properties: {
-          poNumber: { type: Type.INTEGER },
-          clientCompany: { type: Type.INTEGER },
-          clientName: { type: Type.INTEGER },
-          deliveryAddress: { type: Type.INTEGER },
-          paymentTerms: { type: Type.INTEGER },
-          orderDate: { type: Type.INTEGER },
-          lineItems: { type: Type.INTEGER },
+          poNumber: { type: 'integer' },
+          clientCompany: { type: 'integer' },
+          clientName: { type: 'integer' },
+          deliveryAddress: { type: 'integer' },
+          paymentTerms: { type: 'integer' },
+          orderDate: { type: 'integer' },
+          lineItems: { type: 'integer' },
         },
       },
       summary: {
-        type: Type.STRING,
+        type: 'string',
         description: 'Brief 1-sentence summary of the analyzed attachment/email.',
       },
       purchaseOrder: {
-        type: Type.OBJECT,
+        type: 'object',
         properties: {
-          poNumber: { type: Type.STRING },
-          clientCompany: { type: Type.STRING },
-          clientName: { type: Type.STRING },
-          clientEmail: { type: Type.STRING },
-          clientPhone: { type: Type.STRING },
-          clientTin: { type: Type.STRING },
-          deliveryAddress: { type: Type.STRING },
-          city: { type: Type.STRING },
-          stateOrProvince: { type: Type.STRING },
-          postalCode: { type: Type.STRING },
-          orderDate: { type: Type.STRING },
-          requestedDeliveryDate: { type: Type.STRING },
-          paymentTerms: { type: Type.STRING },
-          currency: { type: Type.STRING },
-          vatMode: { type: Type.STRING },
-          statedSubtotal: { type: Type.NUMBER },
-          statedTaxAmount: { type: Type.NUMBER },
-          statedDiscountAmount: { type: Type.NUMBER },
-          statedTotalAmount: { type: Type.NUMBER },
-          notes: { type: Type.STRING },
+          poNumber: { type: 'string' },
+          clientCompany: { type: 'string' },
+          clientName: { type: 'string' },
+          clientEmail: { type: 'string' },
+          clientPhone: { type: 'string' },
+          clientTin: { type: 'string' },
+          deliveryAddress: { type: 'string' },
+          city: { type: 'string' },
+          stateOrProvince: { type: 'string' },
+          postalCode: { type: 'string' },
+          orderDate: { type: 'string' },
+          requestedDeliveryDate: { type: 'string' },
+          paymentTerms: { type: 'string' },
+          currency: { type: 'string' },
+          vatMode: { type: 'string' },
+          statedSubtotal: { type: 'number' },
+          statedTaxAmount: { type: 'number' },
+          statedDiscountAmount: { type: 'number' },
+          statedTotalAmount: { type: 'number' },
+          notes: { type: 'string' },
           lineItems: {
-            type: Type.ARRAY,
+            type: 'array',
             items: {
-              type: Type.OBJECT,
+              type: 'object',
               properties: {
-                itemCode: { type: Type.STRING },
-                description: { type: Type.STRING },
-                quantity: { type: Type.NUMBER },
-                uom: { type: Type.STRING },
-                unitPrice: { type: Type.NUMBER },
-                lineTotal: { type: Type.NUMBER },
+                itemCode: { type: 'string' },
+                description: { type: 'string' },
+                quantity: { type: 'number' },
+                uom: { type: 'string' },
+                unitPrice: { type: 'number' },
+                lineTotal: { type: 'number' },
               },
               required: ['itemCode', 'description', 'quantity', 'uom', 'unitPrice'],
             },
@@ -679,61 +689,38 @@ Extract EVERY visible header field and EVERY line item accurately without halluc
     ],
   };
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  const effectiveEnv: Record<string, string | undefined> = {
+    ...(typeof process !== 'undefined' ? process.env : {}),
+    ...(input.env || {}),
+  };
+  if (apiKey && !effectiveEnv.GEMINI_API_KEY) {
+    effectiveEnv.GEMINI_API_KEY = apiKey;
+  }
 
-  // Prioritize high-quota Flash Lite for inbox attachment scanning; fallback to Gemini 4 Flash only if needed
-  const candidateModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
-  let response: any = null;
-  let modelUsed = '';
-  let lastErrorMessage = '';
-  let allQuotaExhausted = true;
-  let triedAnyModel = false;
+  try {
+    const gatewayResult = await generateJson({
+      task: 'email_po',
+      parts: partsContent,
+      schema: responseSchema,
+      env: effectiveEnv,
+      preferredChain: input.preferredChain,
+    });
 
-  for (const modelName of candidateModels) {
-    const cooldownEnd = modelCooldownUntil.get(modelName) || 0;
-    if (Date.now() < cooldownEnd) {
-      lastErrorMessage = `Model ${modelName} is currently in quota cooldown.`;
-      continue;
-    }
+    const parsed = gatewayResult.json as EmailPoClassificationResponse;
+    const finalResult: EmailPoClassificationResponse = {
+      ...parsed,
+      extractedTextPreview,
+      modelUsed: gatewayResult.modelUsed,
+      providerId: gatewayResult.providerId,
+      aiUsage: gatewayResult.usage,
+      latencyMs: gatewayResult.latencyMs,
+    };
 
-    triedAnyModel = true;
-    try {
-      const timeoutMs = modelName === 'gemini-3.1-flash-lite' ? 20000 : 25000;
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`Email PO analysis timeout after ${timeoutMs / 1000}s`)),
-          timeoutMs
-        )
-      );
-      const callPromise = ai.models.generateContent({
-        model: modelName,
-        contents: { parts: partsContent },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema,
-          ...(modelName === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-            : {}),
-        },
-      });
-      response = await Promise.race([callPromise, timeoutPromise]);
-      if (response && response.text) {
-        modelUsed = modelName;
-        allQuotaExhausted = false;
-        break;
-      }
-    } catch (err: unknown) {
-      lastErrorMessage = err instanceof Error ? err.message : String(err);
-
-      // If Gemini rejects the attachment payload as empty/corrupted/encrypted media, handle gracefully without retrying
-      if (isInvalidMediaErrorMessage(lastErrorMessage)) {
+    setCachedResult(cacheKey, finalResult);
+    return finalResult;
+  } catch (err: unknown) {
+    if (err instanceof AiGatewayError) {
+      if (err.invalidMedia) {
         const corruptedMediaRes: EmailPoClassificationResponse = {
           isPurchaseOrder: false,
           documentClassification: 'other',
@@ -747,49 +734,9 @@ Extract EVERY visible header field and EVERY line item accurately without halluc
         setCachedResult(cacheKey, corruptedMediaRes);
         return corruptedMediaRes;
       }
-
-      if (isQuotaExhaustedErrorMessage(lastErrorMessage)) {
-        const cooldownMs = parseRetryDelayMs(lastErrorMessage);
-        modelCooldownUntil.set(modelName, Date.now() + cooldownMs);
-        console.warn(
-          `Email PO classifier model ${modelName} hit quota limit (429); cooling down for ${Math.round(
-            cooldownMs / 60000
-          )}m.`
-        );
-      } else {
-        allQuotaExhausted = false;
-        console.warn(`Email PO classifier model ${modelName} failed:`, lastErrorMessage);
-      }
+      throw new EmailAttachmentApiError(err.message, err.statusCode, err.quotaExceeded);
     }
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new EmailAttachmentApiError(msg, 502, false);
   }
-
-  if (!response || !response.text) {
-    if (allQuotaExhausted || !triedAnyModel) {
-      throw new EmailAttachmentApiError(
-        'Gemini API free-tier quota was reached for attachment scanning. Select a billing-enabled API key in Settings > Secrets for higher daily volume, or retry later.',
-        429,
-        true
-      );
-    }
-    throw new EmailAttachmentApiError(
-      lastErrorMessage || 'Gemini email attachment parser did not return a structured classification.',
-      502,
-      false
-    );
-  }
-
-  let cleanedJson = response.text.trim();
-  if (cleanedJson.startsWith('```')) {
-    cleanedJson = cleanedJson.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim();
-  }
-  const parsed = JSON.parse(cleanedJson) as EmailPoClassificationResponse;
-
-  const finalResult: EmailPoClassificationResponse = {
-    ...parsed,
-    extractedTextPreview,
-    modelUsed,
-  };
-
-  setCachedResult(cacheKey, finalResult);
-  return finalResult;
 }

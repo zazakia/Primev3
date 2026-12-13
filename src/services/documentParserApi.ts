@@ -9,6 +9,7 @@ import {
   ParsableDocumentType,
   ParserModeSelection,
 } from '../types/documentParser';
+import { recordAiAuditLogInFirestore } from './firestoreErpService';
 import {
   FORMAT_LABELS,
   normalizeBankCheckData,
@@ -29,6 +30,8 @@ export interface UnifiedParseRequest {
   rawText?: string;
   clientFormatHint?: string;
   defaultBranch: BranchId;
+  preferredChain?: string;
+  triggeredByName?: string;
 }
 
 /**
@@ -77,14 +80,30 @@ export async function parseDocumentUnified(
       rawText: request.rawText,
       fileName: request.fileName,
       clientFormatHint: request.clientFormatHint,
+      preferredChain: request.preferredChain,
     }),
   });
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || !payload?.success || !payload?.result) {
-    throw new Error(
-      payload?.error || `Document parsing request failed (HTTP ${response.status}).`
-    );
+    const errMsg = payload?.error || `Document parsing request failed (HTTP ${response.status}).`;
+    void recordAiAuditLogInFirestore({
+      task: 'parse_document',
+      providerId: payload?.providerId || 'gateway',
+      modelUsed: payload?.modelUsed || request.preferredChain || 'default',
+      fileName: request.fileName,
+      confidenceScore: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      costUsd: 0,
+      costPhp: 0,
+      latencyMs: 0,
+      status: 'error',
+      errorMessage: errMsg,
+      triggeredByName: request.triggeredByName,
+    });
+    throw new Error(errMsg);
   }
 
   const aiResult = payload.result;
@@ -92,6 +111,27 @@ export async function parseDocumentUnified(
     aiResult.documentType === 'bank_check' ? 'bank_check' : 'purchase_order';
   const id = `parse_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const parsedAt = new Date().toISOString();
+  const confidenceScore = Math.max(0, Math.min(100, Number(aiResult.confidenceScore) || 92));
+  const providerId = String(payload.providerId || 'gemini');
+  const modelUsed = String(payload.modelUsed || 'gemini-4-hydrogen');
+  const aiUsage = payload.usage;
+  const latencyMs = typeof payload.latencyMs === 'number' ? payload.latencyMs : undefined;
+
+  void recordAiAuditLogInFirestore({
+    task: 'parse_document',
+    providerId,
+    modelUsed,
+    fileName: request.fileName,
+    confidenceScore,
+    promptTokens: aiUsage?.promptTokens || 0,
+    completionTokens: aiUsage?.completionTokens || 0,
+    totalTokens: aiUsage?.totalTokens || 0,
+    costUsd: aiUsage?.costUsd || 0,
+    costPhp: aiUsage?.costPhp || 0,
+    latencyMs: latencyMs || 0,
+    status: 'success',
+    triggeredByName: request.triggeredByName,
+  });
 
   if (resolvedType === 'bank_check') {
     const normalizedCheck = normalizeBankCheckData(aiResult.bankCheck || {});
@@ -111,8 +151,11 @@ export async function parseDocumentUnified(
       detectedFormat,
       formatLabel: aiResult.detectedFormatLabel || FORMAT_LABELS[detectedFormat],
       engineUsed: 'gemini_multimodal_hybrid',
-      modelUsed: payload.modelUsed || 'gemini-4-hydrogen',
-      confidenceScore: Math.max(0, Math.min(100, Number(aiResult.confidenceScore) || 92)),
+      providerId,
+      modelUsed,
+      aiUsage,
+      latencyMs,
+      confidenceScore,
       sourceFileName: request.fileName,
       sourceMimeType: request.mimeType,
       sourcePreviewUrl: hasBinaryMedia ? request.fileBase64 : undefined,
@@ -139,8 +182,11 @@ export async function parseDocumentUnified(
     detectedFormat,
     formatLabel: aiResult.detectedFormatLabel || FORMAT_LABELS[detectedFormat],
     engineUsed: 'gemini_multimodal_hybrid',
-    modelUsed: payload.modelUsed || 'gemini-4-hydrogen',
-    confidenceScore: Math.max(0, Math.min(100, Number(aiResult.confidenceScore) || 92)),
+    providerId,
+    modelUsed,
+    aiUsage,
+    latencyMs,
+    confidenceScore,
     sourceFileName: request.fileName,
     sourceMimeType: request.mimeType,
     sourcePreviewUrl: hasBinaryMedia ? request.fileBase64 : undefined,

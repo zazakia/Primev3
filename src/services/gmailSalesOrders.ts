@@ -25,6 +25,13 @@ import {
 } from '../utils/emailAttachmentUtils';
 import { normalizePurchaseOrderData, parsePurchaseOrderText } from '../utils/documentParserEngine';
 import type { ParsedPurchaseOrderData } from '../types/documentParser';
+import { recordAiAuditLogInFirestore } from './firestoreErpService';
+
+let configuredEmailPoChain: string | undefined;
+
+export function setEmailPoPreferredChain(chain?: string): void {
+  configuredEmailPoChain = chain?.trim() || undefined;
+}
 
 export const DEFAULT_MONITORED_MAILBOX_LABEL = 'Connected Google Account';
 
@@ -292,6 +299,17 @@ interface ServerEmailPoApiPayload {
   fieldConfidences?: FieldConfidenceMap;
   summary?: string;
   extractedTextPreview?: string;
+  providerId?: string;
+  modelUsed?: string;
+  aiUsage?: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    costUsd: number;
+    costPhp: number;
+    pricingKnown: boolean;
+  };
+  latencyMs?: number;
   purchaseOrder?: Partial<ParsedPurchaseOrderData>;
 }
 
@@ -339,6 +357,7 @@ async function analyzeAttachmentWithServer(params: {
         emailSubject: params.emailSubject,
         emailFrom: params.emailFrom,
         emailBody: params.emailBody,
+        preferredChain: configuredEmailPoChain,
         attachment: {
           fileName: params.fileName,
           mimeType: params.mimeType,
@@ -350,13 +369,45 @@ async function analyzeAttachmentWithServer(params: {
     const json = await response.json().catch(() => ({}));
     if (!response.ok || !json.success || !json.result) {
       const isQuota = response.status === 429 || Boolean(json.quotaExceeded);
+      const errMsg = json.error || `Email PO analyzer failed (HTTP ${response.status}).`;
+      void recordAiAuditLogInFirestore({
+        task: 'email_po',
+        providerId: 'gateway',
+        modelUsed: configuredEmailPoChain || 'default',
+        fileName: params.fileName,
+        confidenceScore: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+        costPhp: 0,
+        latencyMs: 0,
+        status: 'error',
+        errorMessage: errMsg,
+      });
       return {
-        error: json.error || `Email PO analyzer failed (HTTP ${response.status}).`,
+        error: errMsg,
         quotaExceeded: isQuota,
       };
     }
 
     const resultData = json.result as ServerEmailPoApiPayload;
+    if (resultData.modelUsed) {
+      void recordAiAuditLogInFirestore({
+        task: 'email_po',
+        providerId: resultData.providerId || 'gemini',
+        modelUsed: resultData.modelUsed,
+        fileName: params.fileName,
+        confidenceScore: Number(resultData.confidenceScore || 0),
+        promptTokens: resultData.aiUsage?.promptTokens || 0,
+        completionTokens: resultData.aiUsage?.completionTokens || 0,
+        totalTokens: resultData.aiUsage?.totalTokens || 0,
+        costUsd: resultData.aiUsage?.costUsd || 0,
+        costPhp: resultData.aiUsage?.costPhp || 0,
+        latencyMs: resultData.latencyMs || 0,
+        status: 'success',
+      });
+    }
     if (params.cacheKey) {
       analyzedAttachmentCache.set(params.cacheKey, resultData);
     }

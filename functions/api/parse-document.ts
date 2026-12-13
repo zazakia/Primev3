@@ -1,20 +1,14 @@
 /**
  * POST /api/parse-document
- * Cloudflare Pages Function — replaces Express app.post('/api/parse-document')
- *
- * Required secret (Cloudflare dashboard → Settings → Environment Variables):
- *   GEMINI_API_KEY
+ * Cloudflare Pages Function — Multi-LLM AI Gateway document parser
  */
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { AiGatewayError, generateJson } from '../../server/ai/gateway';
+import { JsonSchema } from '../../server/ai/schema';
 
-interface Env {
-  GEMINI_API_KEY: string;
-}
-
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Record<string, string | undefined>> = async ({ request, env }) => {
   let body: Record<string, unknown>;
   try {
-    body = await request.json() as Record<string, unknown>;
+    body = (await request.json()) as Record<string, unknown>;
   } catch {
     return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
   }
@@ -26,6 +20,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     rawText,
     fileName = 'document',
     clientFormatHint = '',
+    preferredChain,
   } = body as {
     mode?: string;
     fileBase64?: string;
@@ -33,6 +28,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     rawText?: string;
     fileName?: string;
     clientFormatHint?: string;
+    preferredChain?: string;
   };
 
   if (!fileBase64 && (!rawText || !String(rawText).trim())) {
@@ -41,16 +37,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       { status: 400 }
     );
   }
-
-  const apiKey = env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return Response.json(
-      { error: 'GEMINI_API_KEY is not configured on the server. Multimodal AI document parsing requires a valid API key.' },
-      { status: 503 }
-    );
-  }
-
-  const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
 
   const partsContent: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
 
@@ -110,27 +96,27 @@ checkDate (YYYY-MM-DD), payee, amount, amountInWords, currency, issuerName, sign
 isCrossed (boolean), micrLine, remarks.`,
   });
 
-  const purchaseOrderSchema = {
-    type: Type.OBJECT,
+  const purchaseOrderSchema: JsonSchema = {
+    type: 'object',
     properties: {
-      poNumber: { type: Type.STRING }, clientCompany: { type: Type.STRING },
-      clientName: { type: Type.STRING }, clientEmail: { type: Type.STRING },
-      clientPhone: { type: Type.STRING }, clientTin: { type: Type.STRING },
-      deliveryAddress: { type: Type.STRING }, city: { type: Type.STRING },
-      stateOrProvince: { type: Type.STRING }, postalCode: { type: Type.STRING },
-      orderDate: { type: Type.STRING }, requestedDeliveryDate: { type: Type.STRING },
-      paymentTerms: { type: Type.STRING }, currency: { type: Type.STRING },
-      vatMode: { type: Type.STRING }, statedSubtotal: { type: Type.NUMBER },
-      statedTaxAmount: { type: Type.NUMBER }, statedDiscountAmount: { type: Type.NUMBER },
-      statedTotalAmount: { type: Type.NUMBER }, notes: { type: Type.STRING },
+      poNumber: { type: 'string' }, clientCompany: { type: 'string' },
+      clientName: { type: 'string' }, clientEmail: { type: 'string' },
+      clientPhone: { type: 'string' }, clientTin: { type: 'string' },
+      deliveryAddress: { type: 'string' }, city: { type: 'string' },
+      stateOrProvince: { type: 'string' }, postalCode: { type: 'string' },
+      orderDate: { type: 'string' }, requestedDeliveryDate: { type: 'string' },
+      paymentTerms: { type: 'string' }, currency: { type: 'string' },
+      vatMode: { type: 'string' }, statedSubtotal: { type: 'number' },
+      statedTaxAmount: { type: 'number' }, statedDiscountAmount: { type: 'number' },
+      statedTotalAmount: { type: 'number' }, notes: { type: 'string' },
       lineItems: {
-        type: Type.ARRAY,
+        type: 'array',
         items: {
-          type: Type.OBJECT,
+          type: 'object',
           properties: {
-            itemCode: { type: Type.STRING }, description: { type: Type.STRING },
-            quantity: { type: Type.NUMBER }, uom: { type: Type.STRING },
-            unitPrice: { type: Type.NUMBER }, lineTotal: { type: Type.NUMBER },
+            itemCode: { type: 'string' }, description: { type: 'string' },
+            quantity: { type: 'number' }, uom: { type: 'string' },
+            unitPrice: { type: 'number' }, lineTotal: { type: 'number' },
           },
           required: ['description', 'quantity', 'unitPrice'],
         },
@@ -139,26 +125,26 @@ isCrossed (boolean), micrLine, remarks.`,
     required: ['poNumber', 'clientCompany', 'lineItems'],
   };
 
-  const bankCheckSchema = {
-    type: Type.OBJECT,
+  const bankCheckSchema: JsonSchema = {
+    type: 'object',
     properties: {
-      bankName: { type: Type.STRING }, branch: { type: Type.STRING },
-      brstnCode: { type: Type.STRING }, checkType: { type: Type.STRING },
-      checkNumber: { type: Type.STRING }, accountNumber: { type: Type.STRING },
-      checkDate: { type: Type.STRING }, payee: { type: Type.STRING },
-      amount: { type: Type.NUMBER }, amountInWords: { type: Type.STRING },
-      currency: { type: Type.STRING }, issuerName: { type: Type.STRING },
-      signatories: { type: Type.STRING }, isCrossed: { type: Type.BOOLEAN },
-      micrLine: { type: Type.STRING }, remarks: { type: Type.STRING },
+      bankName: { type: 'string' }, branch: { type: 'string' },
+      brstnCode: { type: 'string' }, checkType: { type: 'string' },
+      checkNumber: { type: 'string' }, accountNumber: { type: 'string' },
+      checkDate: { type: 'string' }, payee: { type: 'string' },
+      amount: { type: 'number' }, amountInWords: { type: 'string' },
+      currency: { type: 'string' }, issuerName: { type: 'string' },
+      signatories: { type: 'string' }, isCrossed: { type: 'boolean' },
+      micrLine: { type: 'string' }, remarks: { type: 'string' },
     },
     required: ['bankName', 'checkNumber', 'checkDate', 'payee', 'amount', 'amountInWords'],
   };
 
-  const baseProperties: Record<string, unknown> = {
-    documentType: { type: Type.STRING, description: '"purchase_order" or "bank_check"' },
-    detectedFormatLabel: { type: Type.STRING },
-    confidenceScore: { type: Type.INTEGER },
-    summary: { type: Type.STRING },
+  const baseProperties: Record<string, JsonSchema> = {
+    documentType: { type: 'string', description: '"purchase_order" or "bank_check"' },
+    detectedFormatLabel: { type: 'string' },
+    confidenceScore: { type: 'integer' },
+    summary: { type: 'string' },
   };
   const requiredRoot = ['documentType', 'detectedFormatLabel', 'confidenceScore', 'summary'];
 
@@ -173,55 +159,29 @@ isCrossed (boolean), micrLine, remarks.`,
     baseProperties.bankCheck = bankCheckSchema;
   }
 
-  const responseSchema = { type: Type.OBJECT, properties: baseProperties, required: requiredRoot };
-  const candidateModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
-  let responseText = '';
-  let modelUsed = '';
-  let lastError = '';
-
-  for (const modelName of candidateModels) {
-    try {
-      const timeoutMs = modelName === 'gemini-3.1-flash-lite' ? 18000 : 25000;
-      const result = await Promise.race([
-        ai.models.generateContent({
-          model: modelName,
-          contents: { parts: partsContent },
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema,
-            ...(modelName === 'gemini-4-hydrogen'
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : {}),
-          },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Document parsing timeout after ${timeoutMs / 1000}s`)), timeoutMs)
-        ),
-      ]);
-      if (result && (result as { text?: string }).text) {
-        responseText = (result as { text: string }).text.trim();
-        modelUsed = modelName;
-        break;
-      }
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
-    }
-  }
-
-  if (!responseText) {
-    return Response.json(
-      { error: lastError || 'Gemini document parser did not return a structured payload.' },
-      { status: 502 }
-    );
-  }
-
-  if (responseText.startsWith('```')) {
-    responseText = responseText.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim();
-  }
+  const responseSchema: JsonSchema = { type: 'object', properties: baseProperties, required: requiredRoot };
 
   try {
-    return Response.json({ success: true, modelUsed, result: JSON.parse(responseText) });
-  } catch {
-    return Response.json({ error: 'Failed to parse Gemini response as JSON.' }, { status: 502 });
+    const gatewayResult = await generateJson({
+      task: 'parse_document',
+      parts: partsContent,
+      schema: responseSchema,
+      env,
+      preferredChain,
+    });
+    return Response.json({
+      success: true,
+      providerId: gatewayResult.providerId,
+      modelUsed: gatewayResult.modelUsed,
+      usage: gatewayResult.usage,
+      latencyMs: gatewayResult.latencyMs,
+      result: gatewayResult.json,
+    });
+  } catch (err: unknown) {
+    if (err instanceof AiGatewayError) {
+      return Response.json({ error: err.message }, { status: err.statusCode });
+    }
+    const msg = err instanceof Error ? err.message : 'Unexpected server error while parsing document.';
+    return Response.json({ error: msg }, { status: 502 });
   }
 };

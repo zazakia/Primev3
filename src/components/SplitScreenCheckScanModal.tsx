@@ -20,11 +20,13 @@ import { DocumentViewer } from './DocumentViewer';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { rasterizeSvgToPngDataUrl, compressDocumentPreviewForFirestore } from '../utils/imageCompression';
 import { numberToWordsPHP } from '../utils/checkStorage';
+import { recordAiAuditLogInFirestore } from '../services/firestoreErpService';
 
 interface SplitScreenCheckScanModalProps {
   isOpen: boolean;
   onClose: () => void;
   onCheckEncoded: (recordData: Omit<BankCheckRecord, 'id' | 'createdAt' | 'updatedAt'>) => void;
+  preferredChain?: string;
 }
 
 type CheckScanStep = 'source_picker' | 'analyzing' | 'split_verification';
@@ -33,6 +35,7 @@ export const SplitScreenCheckScanModal: React.FC<SplitScreenCheckScanModalProps>
   isOpen,
   onClose,
   onCheckEncoded,
+  preferredChain,
 }) => {
   const [step, setStep] = useState<CheckScanStep>('source_picker');
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
@@ -88,16 +91,47 @@ export const SplitScreenCheckScanModal: React.FC<SplitScreenCheckScanModalProps>
           mimeType: mimeType,
           fileName: fileName,
           scanType: 'check',
+          preferredChain,
         }),
       });
 
       const result = await response.json();
 
       if (!response.ok || !result.success) {
-        throw new Error(result.error || 'Failed to extract check details with Gemini AI.');
+        const errMsg = result.error || 'Failed to extract check details with AI.';
+        void recordAiAuditLogInFirestore({
+          task: 'scan_check',
+          providerId: result.providerId || 'gateway',
+          modelUsed: result.modelUsed || preferredChain || 'default',
+          fileName,
+          confidenceScore: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          costUsd: 0,
+          costPhp: 0,
+          latencyMs: 0,
+          status: 'error',
+          errorMessage: errMsg,
+        });
+        throw new Error(errMsg);
       }
 
       const data: ExtractedCheckData = result.data;
+      void recordAiAuditLogInFirestore({
+        task: 'scan_check',
+        providerId: result.providerId || 'gemini',
+        modelUsed: result.modelUsed || 'gemini-4-hydrogen',
+        fileName,
+        confidenceScore: Number(data?.confidenceScore || 90),
+        promptTokens: result.usage?.promptTokens || 0,
+        completionTokens: result.usage?.completionTokens || 0,
+        totalTokens: result.usage?.totalTokens || 0,
+        costUsd: result.usage?.costUsd || 0,
+        costPhp: result.usage?.costPhp || 0,
+        latencyMs: result.latencyMs || 0,
+        status: 'success',
+      });
       setExtractedData(data);
       setFormData({
         bankName: data.bankName || 'Metropolitan Bank and Trust Company (Metrobank)',

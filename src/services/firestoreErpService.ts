@@ -24,6 +24,8 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { BranchId, BRANCHES, UserRole } from '../types/branchesAndRoles';
 import {
+  AiExecutionAuditRecord,
+  AiModelRoutingConfig,
   DEFAULT_WORKSPACE_GOVERNANCE,
   FieldConfidenceMap,
   InboundEmailArchiveRecord,
@@ -91,6 +93,7 @@ export interface ErpCollectionsSnapshot {
   transfers: StockTransferManifest[];
   inboundEmails: InboundEmailArchiveRecord[];
   mappingRules: LearnedMappingRule[];
+  aiAuditLogs: AiExecutionAuditRecord[];
   governanceConfig: WorkspaceGovernanceConfig;
 }
 
@@ -224,6 +227,35 @@ export function normalizeGovernanceConfig(
       ? Math.round(rawDays)
       : DEFAULT_WORKSPACE_GOVERNANCE.stockReservationDays;
 
+  const rawAi = (raw?.aiModelConfig && typeof raw.aiModelConfig === 'object'
+    ? raw.aiModelConfig
+    : {}) as Record<string, unknown>;
+  const cleanOptSpec = (val: unknown): string | undefined => {
+    const s = typeof val === 'string' ? val.trim().slice(0, 160) : '';
+    return s || undefined;
+  };
+  const customModels = Array.isArray(rawAi.customModels)
+    ? rawAi.customModels
+        .filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        .map((m) => m.trim().slice(0, 160))
+        .slice(0, 30)
+    : undefined;
+
+  const aiModelConfig: AiModelRoutingConfig | undefined =
+    cleanOptSpec(rawAi.parseDocument) ||
+    cleanOptSpec(rawAi.emailPo) ||
+    cleanOptSpec(rawAi.scanCheck) ||
+    cleanOptSpec(rawAi.scanCustomer) ||
+    (customModels && customModels.length > 0)
+      ? stripUndefinedDeep({
+          parseDocument: cleanOptSpec(rawAi.parseDocument),
+          emailPo: cleanOptSpec(rawAi.emailPo),
+          scanCheck: cleanOptSpec(rawAi.scanCheck),
+          scanCustomer: cleanOptSpec(rawAi.scanCustomer),
+          customModels,
+        })
+      : undefined;
+
   return {
     managerApprovalThreshold: managerThreshold,
     executiveApprovalThreshold: executiveThreshold,
@@ -237,6 +269,7 @@ export function normalizeGovernanceConfig(
       typeof raw?.showVoiceCopilot === 'boolean'
         ? raw.showVoiceCopilot
         : DEFAULT_WORKSPACE_GOVERNANCE.showVoiceCopilot,
+    aiModelConfig,
   };
 }
 
@@ -846,6 +879,12 @@ export function subscribeWorkspaceErpData(
       'mappingRules',
       (a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')),
       200
+    ),
+    subscribeCol(
+      'aiAuditLogs',
+      'aiAuditLogs',
+      (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')),
+      300
     ),
   ];
 
@@ -2146,11 +2185,49 @@ export async function updateWorkspaceGovernanceConfigInFirestore(
       stockReservationDays: normalized.stockReservationDays,
       showLogisticsModule: normalized.showLogisticsModule,
       showVoiceCopilot: normalized.showVoiceCopilot,
+      aiModelConfig: normalized.aiModelConfig ?? {},
       updatedAt: serverTimestamp(),
     });
     return normalized;
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function recordAiAuditLogInFirestore(
+  entry: Omit<AiExecutionAuditRecord, 'id' | 'createdAt'>,
+  user?: User | null
+): Promise<void> {
+  const uid = user?.uid || auth.currentUser?.uid;
+  if (!uid) return;
+  const docId = sanitizeFirestoreId(`ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, 'ai');
+  try {
+    await setDoc(
+      wsDoc('aiAuditLogs', docId),
+      stripUndefinedDeep({
+        id: docId,
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        ownerUid: uid,
+        task: entry.task,
+        providerId: String(entry.providerId || 'unknown').slice(0, 60),
+        modelUsed: String(entry.modelUsed || 'unknown').slice(0, 160),
+        fileName: String(entry.fileName || 'document').slice(0, 260),
+        confidenceScore: Math.max(0, Math.min(100, Math.round(Number(entry.confidenceScore) || 0))),
+        promptTokens: Math.max(0, Math.round(Number(entry.promptTokens) || 0)),
+        completionTokens: Math.max(0, Math.round(Number(entry.completionTokens) || 0)),
+        totalTokens: Math.max(0, Math.round(Number(entry.totalTokens) || 0)),
+        costUsd: Math.max(0, Number(entry.costUsd) || 0),
+        costPhp: Math.max(0, Number(entry.costPhp) || 0),
+        latencyMs: Math.max(0, Math.round(Number(entry.latencyMs) || 0)),
+        status: entry.status === 'error' ? 'error' : 'success',
+        errorMessage: entry.errorMessage ? String(entry.errorMessage).slice(0, 500) : undefined,
+        triggeredByName: entry.triggeredByName ? String(entry.triggeredByName).slice(0, 120) : undefined,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (err) {
+    console.warn('Failed to persist AI audit log:', err);
   }
 }
 

@@ -1,43 +1,29 @@
 /**
  * POST /api/scan-document
- * Cloudflare Pages Function — replaces Express app.post('/api/scan-document')
- *
- * Required secret (Cloudflare dashboard → Settings → Environment Variables):
- *   GEMINI_API_KEY
+ * Cloudflare Pages Function — Multi-LLM AI Gateway document & check OCR
  */
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { AiGatewayError, generateJson } from '../../server/ai/gateway';
+import { JsonSchema } from '../../server/ai/schema';
 
-interface Env {
-  GEMINI_API_KEY: string;
-}
-
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Record<string, string | undefined>> = async ({ request, env }) => {
   let body: Record<string, unknown>;
   try {
-    body = await request.json() as Record<string, unknown>;
+    body = (await request.json()) as Record<string, unknown>;
   } catch {
     return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
   }
 
-  const { fileBase64, mimeType, scanType = 'customer' } = body as {
+  const { fileBase64, mimeType, scanType = 'customer', preferredChain } = body as {
     fileBase64?: string;
     mimeType?: string;
     scanType?: string;
+    preferredChain?: string;
   };
 
   if (!fileBase64) {
     return Response.json({ error: 'Missing fileBase64 in request body.' }, { status: 400 });
   }
 
-  const apiKey = env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return Response.json(
-      { error: 'GEMINI_API_KEY is not configured on the server. Live Gemini Vision OCR requires a valid API key.' },
-      { status: 503 }
-    );
-  }
-
-  // Parse and normalize base64 payload and MIME type
   let cleanMime = mimeType || 'image/jpeg';
   let base64Data = fileBase64;
 
@@ -62,10 +48,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     base64Data = fileBase64.trim();
   }
 
-  const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
-
   let promptText = '';
-  let responseSchema: unknown;
+  let responseSchema: JsonSchema;
 
   if (scanType === 'check') {
     promptText = `You are an expert banking intake and commercial check scanner OCR assistant.
@@ -74,20 +58,20 @@ Fields: bankName, branch, checkNumber, accountNumber, checkDate (YYYY-MM-DD), pa
 amountInWords, issuerName, remarks, confidenceScore (0-100), summary.
 If any field is missing or illegible provide an empty string or 0. Do not hallucinate.`;
     responseSchema = {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        bankName: { type: Type.STRING },
-        branch: { type: Type.STRING },
-        checkNumber: { type: Type.STRING },
-        accountNumber: { type: Type.STRING },
-        checkDate: { type: Type.STRING },
-        payee: { type: Type.STRING },
-        amount: { type: Type.NUMBER },
-        amountInWords: { type: Type.STRING },
-        issuerName: { type: Type.STRING },
-        remarks: { type: Type.STRING },
-        confidenceScore: { type: Type.INTEGER },
-        summary: { type: Type.STRING },
+        bankName: { type: 'string' },
+        branch: { type: 'string' },
+        checkNumber: { type: 'string' },
+        accountNumber: { type: 'string' },
+        checkDate: { type: 'string' },
+        payee: { type: 'string' },
+        amount: { type: 'number' },
+        amountInWords: { type: 'string' },
+        issuerName: { type: 'string' },
+        remarks: { type: 'string' },
+        confidenceScore: { type: 'integer' },
+        summary: { type: 'string' },
       },
       required: ['checkNumber', 'payee', 'amount'],
     };
@@ -98,21 +82,21 @@ Fields: fullName, email, phone, streetAddress, city, stateOrProvince, postalCode
 dateOfBirth (YYYY-MM-DD), notes, confidenceScore (0-100), summary.
 If any field cannot be found provide an empty string. Do not invent details.`;
     responseSchema = {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        fullName: { type: Type.STRING },
-        email: { type: Type.STRING },
-        phone: { type: Type.STRING },
-        streetAddress: { type: Type.STRING },
-        city: { type: Type.STRING },
-        stateOrProvince: { type: Type.STRING },
-        postalCode: { type: Type.STRING },
-        idType: { type: Type.STRING },
-        idNumber: { type: Type.STRING },
-        dateOfBirth: { type: Type.STRING },
-        notes: { type: Type.STRING },
-        confidenceScore: { type: Type.INTEGER },
-        summary: { type: Type.STRING },
+        fullName: { type: 'string' },
+        email: { type: 'string' },
+        phone: { type: 'string' },
+        streetAddress: { type: 'string' },
+        city: { type: 'string' },
+        stateOrProvince: { type: 'string' },
+        postalCode: { type: 'string' },
+        idType: { type: 'string' },
+        idNumber: { type: 'string' },
+        dateOfBirth: { type: 'string' },
+        notes: { type: 'string' },
+        confidenceScore: { type: 'integer' },
+        summary: { type: 'string' },
       },
       required: ['fullName'],
     };
@@ -122,46 +106,27 @@ If any field cannot be found provide an empty string. Do not invent details.`;
     ? [{ text: `SVG document:\n\`\`\`xml\n${atob(base64Data)}\n\`\`\`\n\n${promptText}` }]
     : [{ inlineData: { mimeType: cleanMime, data: base64Data } }, { text: promptText }];
 
-  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-  let responseText = '';
-  let lastError = '';
-
-  for (const modelName of candidateModels) {
-    try {
-      const result = await Promise.race([
-        ai.models.generateContent({
-          model: modelName,
-          contents: { parts: partsContent },
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema,
-            ...(modelName === 'gemini-4-hydrogen'
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : {}),
-          },
-        }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('OCR timeout after 25s')), 25000)),
-      ]);
-      if (result && (result as { text?: string }).text) {
-        responseText = (result as { text: string }).text.trim();
-        break;
-      }
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
-    }
-  }
-
-  if (!responseText) {
-    return Response.json({ error: lastError || 'Gemini Vision OCR did not return a structured extraction.' }, { status: 502 });
-  }
-
-  if (responseText.startsWith('```')) {
-    responseText = responseText.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim();
-  }
-
   try {
-    return Response.json({ success: true, data: JSON.parse(responseText) });
-  } catch {
-    return Response.json({ error: 'Failed to parse Gemini response as JSON.' }, { status: 502 });
+    const gatewayResult = await generateJson({
+      task: scanType === 'check' ? 'scan_check' : 'scan_customer',
+      parts: partsContent,
+      schema: responseSchema,
+      env,
+      preferredChain,
+    });
+    return Response.json({
+      success: true,
+      data: gatewayResult.json,
+      providerId: gatewayResult.providerId,
+      modelUsed: gatewayResult.modelUsed,
+      usage: gatewayResult.usage,
+      latencyMs: gatewayResult.latencyMs,
+    });
+  } catch (err: unknown) {
+    if (err instanceof AiGatewayError) {
+      return Response.json({ error: err.message }, { status: err.statusCode });
+    }
+    const msg = err instanceof Error ? err.message : 'Unexpected server error during document OCR.';
+    return Response.json({ error: msg }, { status: 502 });
   }
 };

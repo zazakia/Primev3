@@ -33,7 +33,7 @@ import {
   ParsedPurchaseOrderData,
   ParserModeSelection,
 } from '../types/documentParser';
-import { OrderLineItem, SalesOrder } from '../types/salesOrder';
+import { AiModelRoutingConfig, OrderLineItem, SalesOrder } from '../types/salesOrder';
 import {
   parseDocumentUnified,
   ParserExecutionStrategy,
@@ -61,6 +61,8 @@ interface DocumentParserViewProps {
   onNavigateToSalesOrders: () => void;
   onNavigateToBankChecks: () => void;
   onToast: (message: string) => void;
+  aiModelConfig?: AiModelRoutingConfig;
+  triggeredByName?: string;
 }
 
 type InputPaneTab = 'upload' | 'paste' | 'samples';
@@ -103,6 +105,8 @@ export const DocumentParserView: React.FC<DocumentParserViewProps> = ({
   onNavigateToSalesOrders,
   onNavigateToBankChecks,
   onToast,
+  aiModelConfig,
+  triggeredByName,
 }) => {
   const [mode, setMode] = useState<ParserModeSelection>('auto');
   const [strategy, setStrategy] = useState<ParserExecutionStrategy>('auto_hybrid');
@@ -154,6 +158,8 @@ export const DocumentParserView: React.FC<DocumentParserViewProps> = ({
             rawText: text,
             clientFormatHint,
             defaultBranch: currentBranch,
+            preferredChain: aiModelConfig?.parseDocument,
+            triggeredByName,
           });
           pushParseResult(result);
           successCount++;
@@ -179,6 +185,8 @@ export const DocumentParserView: React.FC<DocumentParserViewProps> = ({
             fileBase64: dataUrl,
             clientFormatHint,
             defaultBranch: currentBranch,
+            preferredChain: aiModelConfig?.parseDocument,
+            triggeredByName,
           });
           pushParseResult(result);
           successCount++;
@@ -222,6 +230,8 @@ export const DocumentParserView: React.FC<DocumentParserViewProps> = ({
         rawText: rawTextInput,
         clientFormatHint,
         defaultBranch: currentBranch,
+        preferredChain: aiModelConfig?.parseDocument,
+        triggeredByName,
       });
       pushParseResult(result);
       onToast(`Parsed ${result.documentType === 'purchase_order' ? 'Purchase Order' : 'Bank Check'}: ${result.formatLabel}`);
@@ -843,12 +853,20 @@ export const DocumentParserView: React.FC<DocumentParserViewProps> = ({
                     <span>
                       {activeResult.engineUsed === 'deterministic_local'
                         ? 'Local Deterministic Engine'
-                        : `Gemini Hybrid (${activeResult.modelUsed || 'gemini-4-hydrogen'})`}
+                        : `${activeResult.providerId || 'gemini'} / ${activeResult.modelUsed || 'gemini-4-hydrogen'}`}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">
                       Confidence {activeResult.confidenceScore}%
                     </span>
+                    {activeResult.aiUsage && activeResult.aiUsage.totalTokens > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums text-emerald-700">
+                          {activeResult.aiUsage.totalTokens.toLocaleString()} tok · ₱{activeResult.aiUsage.costPhp.toFixed(4)}
+                        </span>
+                      </>
+                    )}
                   </div>
                   <h2 className="text-base font-bold text-slate-900 mt-1 truncate">
                     {activeResult.sourceFileName}

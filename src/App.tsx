@@ -47,6 +47,7 @@ import {
 import { CustomerRecord } from './types/customer';
 import { BankCheckRecord, DepositSlipRecord } from './types/check';
 import {
+  AiExecutionAuditRecord,
   DEFAULT_WORKSPACE_GOVERNANCE,
   InboundEmailArchiveRecord,
   IncomingSalesOrderEmail,
@@ -210,6 +211,7 @@ export default function App() {
   const [transfers, setTransfers] = useState<StockTransferManifest[]>([]);
   const [inboundEmails, setInboundEmails] = useState<InboundEmailArchiveRecord[]>([]);
   const [mappingRules, setMappingRules] = useState<LearnedMappingRule[]>([]);
+  const [aiAuditLogs, setAiAuditLogs] = useState<AiExecutionAuditRecord[]>([]);
   const [governanceConfig, setGovernanceConfig] = useState<WorkspaceGovernanceConfig>(
     DEFAULT_WORKSPACE_GOVERNANCE
   );
@@ -365,6 +367,7 @@ export default function App() {
         setTransfers([]);
         setInboundEmails([]);
         setMappingRules([]);
+        setAiAuditLogs([]);
         setGovernanceConfig(DEFAULT_WORKSPACE_GOVERNANCE);
         setInventoryItems([]);
         setInventoryTransactions([]);
@@ -417,7 +420,13 @@ export default function App() {
         if (partial.transfers !== undefined) setTransfers(partial.transfers);
         if (partial.inboundEmails !== undefined) setInboundEmails(partial.inboundEmails);
         if (partial.mappingRules !== undefined) setMappingRules(partial.mappingRules);
-        if (partial.governanceConfig !== undefined) setGovernanceConfig(partial.governanceConfig);
+        if (partial.aiAuditLogs !== undefined) setAiAuditLogs(partial.aiAuditLogs);
+        if (partial.governanceConfig !== undefined) {
+          setGovernanceConfig(partial.governanceConfig);
+          void import('./services/gmailSalesOrders').then((m) =>
+            m.setEmailPoPreferredChain(partial.governanceConfig?.aiModelConfig?.emailPo)
+          );
+        }
       },
       (err) => {
         setFirestoreSyncError(err.message);
@@ -1996,6 +2005,8 @@ export default function App() {
             onNavigateToSalesOrders={() => setActiveTab('sales_orders')}
             onNavigateToBankChecks={() => setActiveTab('checks')}
             onToast={showToast}
+            aiModelConfig={governanceConfig.aiModelConfig}
+            triggeredByName={currentUserName}
           />
         )}
 
@@ -2221,6 +2232,7 @@ export default function App() {
             customers={customers}
             onSelectCustomer={(c) => setSelectedCustomer(c)}
             onOpenScan={() => setIsScanModalOpen(true)}
+            aiAuditLogs={aiAuditLogs}
           />
         )}
 
@@ -2300,6 +2312,7 @@ export default function App() {
       <SplitScreenScanModal
         isOpen={isScanModalOpen}
         onClose={() => setIsScanModalOpen(false)}
+        preferredChain={governanceConfig.aiModelConfig?.scanCustomer}
         onCustomerEncoded={(rec) => {
           void handleCustomerEncoded(rec);
         }}
@@ -2309,6 +2322,7 @@ export default function App() {
       <SplitScreenCheckScanModal
         isOpen={isCheckScanModalOpen}
         onClose={() => setIsCheckScanModalOpen(false)}
+        preferredChain={governanceConfig.aiModelConfig?.scanCheck}
         onCheckEncoded={(rec) => {
           void handleCheckEncoded(rec);
         }}

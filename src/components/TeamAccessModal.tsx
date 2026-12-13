@@ -38,6 +38,7 @@ import {
 import { BRANCHES, BranchId, USER_ROLES, UserRole } from '../types/branchesAndRoles';
 import { AccessRequestRecord } from '../types/agentPortal';
 import {
+  AiModelRoutingConfig,
   DEFAULT_WORKSPACE_GOVERNANCE,
   WorkspaceGovernanceConfig,
 } from '../types/salesOrder';
@@ -156,6 +157,28 @@ export const TeamAccessModal: React.FC<TeamAccessModalProps> = ({
   const [showVoiceCopilot, setShowVoiceCopilot] = useState<boolean>(
     governanceConfig.showVoiceCopilot
   );
+  const [aiParseDoc, setAiParseDoc] = useState<string>(
+    governanceConfig.aiModelConfig?.parseDocument || ''
+  );
+  const [aiEmailPo, setAiEmailPo] = useState<string>(
+    governanceConfig.aiModelConfig?.emailPo || ''
+  );
+  const [aiScanCheck, setAiScanCheck] = useState<string>(
+    governanceConfig.aiModelConfig?.scanCheck || ''
+  );
+  const [aiScanCustomer, setAiScanCustomer] = useState<string>(
+    governanceConfig.aiModelConfig?.scanCustomer || ''
+  );
+  const [customModels, setCustomModels] = useState<string[]>(
+    governanceConfig.aiModelConfig?.customModels || []
+  );
+  const [newCustomModel, setNewCustomModel] = useState<string>('');
+  const [providerStatus, setProviderStatus] = useState<
+    Array<{ id: string; label: string; region: string; configured: boolean }>
+  >([]);
+  const [modelCatalog, setModelCatalog] = useState<
+    Array<{ spec: string; providerId: string; label: string; region: string; inputPerMillionUsd: number; outputPerMillionUsd: number }>
+  >([]);
   const [isSavingGovernance, setIsSavingGovernance] = useState<boolean>(false);
 
   const pendingRequests = useMemo(
@@ -195,6 +218,18 @@ export const TeamAccessModal: React.FC<TeamAccessModalProps> = ({
       setStockReservationDays(governanceConfig.stockReservationDays);
       setShowLogisticsModule(governanceConfig.showLogisticsModule);
       setShowVoiceCopilot(governanceConfig.showVoiceCopilot);
+      setAiParseDoc(governanceConfig.aiModelConfig?.parseDocument || '');
+      setAiEmailPo(governanceConfig.aiModelConfig?.emailPo || '');
+      setAiScanCheck(governanceConfig.aiModelConfig?.scanCheck || '');
+      setAiScanCustomer(governanceConfig.aiModelConfig?.scanCustomer || '');
+      setCustomModels(governanceConfig.aiModelConfig?.customModels || []);
+      void fetch('/api/ai/providers')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.providers) setProviderStatus(data.providers);
+          if (data?.catalog) setModelCatalog(data.catalog);
+        })
+        .catch(() => {});
       void fetchMembers();
     }
   }, [
@@ -206,6 +241,7 @@ export const TeamAccessModal: React.FC<TeamAccessModalProps> = ({
     governanceConfig.stockReservationDays,
     governanceConfig.showLogisticsModule,
     governanceConfig.showVoiceCopilot,
+    governanceConfig.aiModelConfig,
   ]);
 
   const filteredMembers = useMemo(() => {
@@ -386,6 +422,17 @@ export const TeamAccessModal: React.FC<TeamAccessModalProps> = ({
     setIsSavingGovernance(true);
     setError(null);
     try {
+      const nextAiConfig: AiModelRoutingConfig | undefined =
+        aiParseDoc || aiEmailPo || aiScanCheck || aiScanCustomer || customModels.length > 0
+          ? {
+              parseDocument: aiParseDoc || undefined,
+              emailPo: aiEmailPo || undefined,
+              scanCheck: aiScanCheck || undefined,
+              scanCustomer: aiScanCustomer || undefined,
+              customModels: customModels.length > 0 ? customModels : undefined,
+            }
+          : undefined;
+
       await onSaveGovernanceConfig({
         managerApprovalThreshold: Math.max(0, Math.round(managerThreshold)),
         executiveApprovalThreshold: Math.max(0, Math.round(executiveThreshold)),
@@ -393,6 +440,7 @@ export const TeamAccessModal: React.FC<TeamAccessModalProps> = ({
         stockReservationDays: Math.max(1, Math.min(30, Math.round(stockReservationDays) || 3)),
         showLogisticsModule,
         showVoiceCopilot,
+        aiModelConfig: nextAiConfig,
       });
     } catch (err: unknown) {
       setError(
@@ -1354,6 +1402,90 @@ export const TeamAccessModal: React.FC<TeamAccessModalProps> = ({
                     className="w-4 h-4 accent-blue-600 rounded cursor-pointer"
                   />
                 </label>
+              </div>
+
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-bold text-slate-800">
+                      Multi-LLM AI Model Routing (US · Chinese · OpenRouter · Custom)
+                    </h4>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Pick the primary model per AI job. If a provider fails or lacks vision/PDF support, it falls back automatically.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {providerStatus
+                      .filter((p) => p.configured)
+                      .map((p) => (
+                        <span
+                          key={p.id}
+                          className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-[10px] font-bold uppercase"
+                        >
+                          {p.id} ready
+                        </span>
+                      ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {[
+                    { label: 'Document Parser (PO & Checks)', value: aiParseDoc, setter: setAiParseDoc },
+                    { label: 'Email PO Attachment Scanner', value: aiEmailPo, setter: setAiEmailPo },
+                    { label: 'Bank Check OCR Modal', value: aiScanCheck, setter: setAiScanCheck },
+                    { label: 'Customer / ID OCR Modal', value: aiScanCustomer, setter: setAiScanCustomer },
+                  ].map((field) => {
+                    const configuredSet = new Set(
+                      providerStatus.filter((p) => p.configured).map((p) => p.id)
+                    );
+                    return (
+                      <label key={field.label} className="block space-y-1">
+                        <span className="font-semibold text-slate-700">{field.label}</span>
+                        <select
+                          value={field.value}
+                          onChange={(e) => field.setter(e.target.value)}
+                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs"
+                        >
+                          <option value="">Server Default (Env / Gemini)</option>
+                          {modelCatalog.map((m) => (
+                            <option key={m.spec} value={m.spec}>
+                              {m.label} ({configuredSet.has(m.providerId) ? 'Key Ready' : 'No Key'}) — ${m.inputPerMillionUsd}/${m.outputPerMillionUsd}/1M
+                            </option>
+                          ))}
+                          {customModels.map((cm) => (
+                            <option key={cm} value={cm}>
+                              Custom: {cm}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={newCustomModel}
+                    onChange={(e) => setNewCustomModel(e.target.value)}
+                    placeholder="Add any future model (e.g. openrouter:qwen/qwen3-vl-32b or deepseek:deepseek-chat)"
+                    className="flex-1 min-w-[220px] px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = newCustomModel.trim();
+                      if (!trimmed) return;
+                      if (!customModels.includes(trimmed)) {
+                        setCustomModels((prev) => [...prev, trimmed]);
+                      }
+                      setNewCustomModel('');
+                    }}
+                    className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-semibold rounded-lg text-xs cursor-pointer"
+                  >
+                    + Add Custom Model
+                  </button>
+                </div>
               </div>
 
               <div className="flex justify-end">

@@ -12,6 +12,7 @@ import {
   isBootstrapAdminUser,
   normalizeCheckPayload,
   normalizeCustomerPayload,
+  normalizeGovernanceConfig,
   normalizeSalesOrderPayload,
   sanitizeFirestoreId,
   stripUndefinedDeep,
@@ -298,5 +299,29 @@ test('SalesOrderSplitModal payloads with Milestone 1 controls strictly satisfy i
   );
   assert.equal((firestoreDoc as Record<string, unknown>).version, 1);
   assert.equal((firestoreDoc as Record<string, unknown>).approvalRequiredTier, 'standard');
+});
+
+test('normalizeGovernanceConfig preserves and bounds aiModelConfig specs and customModels', () => {
+  const empty = normalizeGovernanceConfig({});
+  assert.equal(empty.aiModelConfig, undefined);
+
+  const normalized = normalizeGovernanceConfig({
+    managerApprovalThreshold: 40000,
+    executiveApprovalThreshold: 30000, // clamped up to managerApprovalThreshold
+    aiModelConfig: {
+      parseDocument: '  anthropic:claude-haiku-4-5-20251001  ',
+      emailPo: 'openrouter:deepseek/deepseek-chat',
+      scanCheck: 'x'.repeat(250),
+      scanCustomer: '   ',
+      customModels: Array.from({ length: 40 }, (_, i) => `custom:model-${i}`),
+    },
+  });
+
+  assert.equal(normalized.executiveApprovalThreshold, 40000);
+  assert.equal(normalized.aiModelConfig?.parseDocument, 'anthropic:claude-haiku-4-5-20251001');
+  assert.equal(normalized.aiModelConfig?.emailPo, 'openrouter:deepseek/deepseek-chat');
+  assert.equal(normalized.aiModelConfig?.scanCheck?.length, 160);
+  assert.equal(normalized.aiModelConfig?.scanCustomer, undefined);
+  assert.equal(normalized.aiModelConfig?.customModels?.length, 30);
 });
 
