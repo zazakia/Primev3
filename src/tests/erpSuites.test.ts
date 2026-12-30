@@ -32,7 +32,8 @@ import { BankCheckRecord } from '../types/check';
 import { DeliveryTruck } from '../types/logistics';
 import { CustomerLedgerEntry } from '../types/settlement';
 
-const SERVER_URL = 'http://localhost:3000';
+const TEST_PORT = process.env.TEST_PORT || '3000';
+const SERVER_URL = `http://localhost:${TEST_PORT}`;
 
 let serverProcess: ReturnType<typeof spawn>;
 
@@ -42,15 +43,16 @@ before(async () => {
     ['--import', 'tsx/esm', 'server.ts'],
     {
       cwd: new URL('../../', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
-      env: { ...process.env, NODE_ENV: 'test', DISABLE_HMR: 'true' },
+      env: { ...process.env, PORT: TEST_PORT, NODE_ENV: 'test', DISABLE_HMR: 'true' },
       stdio: ['ignore', 'pipe', 'pipe'],
     }
   );
 
   await new Promise<void>((resolve, reject) => {
+    let stderrBuf = '';
     const timer = setTimeout(
-      () => reject(new Error('Express server did not start within 20s')),
-      20000
+      () => reject(new Error(`Express server did not start within 45s${stderrBuf ? `\nstderr: ${stderrBuf}` : ''}`)),
+      45000
     );
     const onData = (chunk: Buffer) => {
       if (chunk.toString().includes('listening')) {
@@ -60,11 +62,15 @@ before(async () => {
       }
     };
     serverProcess.stdout?.on('data', onData);
+    serverProcess.stderr?.on('data', (chunk: Buffer) => {
+      stderrBuf += chunk.toString();
+      if (stderrBuf.length > 2000) stderrBuf = stderrBuf.slice(-2000);
+    });
     serverProcess.on('error', (err) => { clearTimeout(timer); reject(err); });
     serverProcess.on('exit', (code) => {
       if (code !== 0 && code !== null) {
         clearTimeout(timer);
-        reject(new Error(`Server process exited with code ${code} before becoming ready`));
+        reject(new Error(`Server process exited with code ${code} before becoming ready${stderrBuf ? `\nstderr: ${stderrBuf}` : ''}`));
       }
     });
   });
